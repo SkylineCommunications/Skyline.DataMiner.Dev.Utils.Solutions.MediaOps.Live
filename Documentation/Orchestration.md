@@ -175,6 +175,7 @@ api.Orchestration.RetryEvents(new List<Guid> { orchestrationEvent.ID }, api.GetM
 - Node scripts that define phases continue where they stopped (see [Trigger an event again](#trigger-an-event-again)). Other scripts run in full again, so they must be safe to run more than once.
 - The failure info of the event is cleared. The actual start time of the first run is kept.
 - The retry runs in the calling process and returns when the event is done, or waits for a resume.
+- `RetryEventsAsync` does the same and can be awaited.
 
 ## Orchestration Configurations
 
@@ -669,6 +670,8 @@ public class Script : OrchestrationScript
 - `Phase.Execute(key, execute)` creates a phase that does work. The key identifies the phase across executions, so keep it stable and unique within the script.
 - `WithStatus(status)` adds a status method that reports the actual state of the phase, for example by asking the device or the cloud.
   It is called before the phase is executed, on every trigger, and much more often than the phase itself, so it must be cheap and free of side effects.
+- `PollEvery(interval)` and `Timeout(timeout)` set how a phase with a status method is polled while that method reports `InProgress` (see [How phases are run](#how-phases-are-run)).
+- A phase doesn't change once it's created: `WithStatus`, `PollEvery` and `Timeout` return a new phase. Chain them, or use what they return.
 - The set of phases is fixed: it can't depend on the input values. Input values only influence what a phase does.
 
 > [!IMPORTANT]
@@ -677,9 +680,9 @@ public class Script : OrchestrationScript
 >
 > - Give every external call a short timeout, for example `HttpClient.Timeout`, or a receive timeout on a socket.
 > - Be careful with SDKs and policies that retry on their own; limit their retries or their total duration.
-> - Don't poll inside a status method. Return `InProgress` and let a [wait phase](#wait-for-a-phase) poll.
+> - Don't poll inside a status method. Return `InProgress` and let the framework poll.
 >
-> The same applies to phases themselves: a phase that takes long, such as provisioning a cloud service, should start the work, return `InProgress`, and leave the waiting to a wait phase.
+> The same applies to phases themselves: a phase that takes long, such as provisioning a cloud service, should start the work, return `InProgress`, and leave the waiting to the framework.
 
 > [!NOTE]
 > When a script defines phases, `Orchestrate` is not called. Scripts that don't define phases keep working unchanged: `GetPhases` returns no phases by default and `Orchestrate` is called as before.
@@ -699,7 +702,7 @@ A phase reports a `PhaseStatus`: a state plus an optional message for the operat
 The message is optional and never influences the orchestration. It is trimmed to 255 characters.
 
 Give a failed phase a reason that tells the operator what went wrong, for example `PhaseStatus.Failed("Encoder ENC-A is offline.")`.
-The reason is available on `PhaseStatus.FailureReason`, on the phase of the event (see [Read the phases of an event](#read-the-phases-of-an-event)),
+The reason is available as the `Message` of the status, on the phase of the event (see [Read the phases of an event](#read-the-phases-of-an-event)),
 and in the failure info of the event: "Phase 'spin-up' failed: Encoder ENC-A is offline.". A failed phase doesn't add a stack trace to the failure info; an unexpected exception elsewhere in the script still does.
 
 ### How phases are run
@@ -710,8 +713,23 @@ The phases are walked in order. For every phase, the status method is called fir
 | --- | --- |
 | `Completed` | The phase is skipped. |
 | `NotStarted` | The phase is executed. The status it returns is recorded and acted on in the same way. |
-| `InProgress` | The phase is not executed again. A following wait phase polls it; otherwise the runner polls with the default interval and timeout before continuing. |
+| `InProgress` | The phase is not executed again. Its status method is polled until it reports `Completed` or `Failed`, and only then the next phase runs. |
 | `Failed` | The phase is executed again, so a retry can recover a failed phase. |
+
+A phase that reports `InProgress` is polled every 10 seconds, for at most 10 minutes. A phase whose work takes longer sets its own values:
+
+```csharp
+Phase.Execute("spin-up", SpinUp)
+     .WithStatus(IsSpunUp)
+     .PollEvery(TimeSpan.FromSeconds(30))     // default: 10 seconds
+     .Timeout(TimeSpan.FromHours(1)),         // default: 10 minutes
+```
+
+- When the phase doesn't complete in time, it fails with "Phase 'spin-up' did not complete within '1 hour'.".
+- While it is polled, the phase keeps the status and message its status method reported.
+- A long polling interval ends the script and resumes it later, like a wait phase (see [Short and long waits](#short-and-long-waits)).
+- When a [wait phase](#wait-for-a-phase) is defined for the phase further on in the script, the phase is not polled here: the phases in between run first, and that wait polls with its own interval and timeout.
+- `PollEvery` and `Timeout` on a phase without a status method are rejected before anything is executed.
 
 The status method, not the recorded status, decides. A phase that completed earlier is executed again when its status method reports `NotStarted`, for example because the configuration of the device was changed.
 A phase without a status method is skipped when it was recorded as `Completed`, and executed otherwise.
@@ -729,7 +747,7 @@ Make such a phase safe to repeat, or give it a status method that can determine 
 ### Wait for a phase
 
 A wait phase polls the status of another phase until it reports `Completed`. It has no key and isn't shown as a phase of its own:
-what it waits for is reported on the phase defined after it, for example "Waiting on phase 'spin-up'.".
+what it waits for is reported on the phase defined after it, which stays `NotStarted` with a message such as "Waiting on phase 'spin-up'." until the wait is over.
 
 ```csharp
 // A phase of the same node. It must be defined before the wait and have a status method.
@@ -738,7 +756,7 @@ Phase.WaitFor("spin-up")
      .Timeout(TimeSpan.FromMinutes(30)),      // default: 10 minutes
 
 // A phase of another node of the same event, by node ID or label.
-Phase.WaitFor(node: "Transport", phase: "spin-up"),
+Phase.WaitFor(node: "Transport", phaseKey: "spin-up"),
 ```
 
 - **Same node:** the status method of that phase is called on every poll.
@@ -756,9 +774,10 @@ When it's 10 seconds or more away, the script ends and a scheduler task resumes 
   Its description is "MediaOps Live Orchestration Resume". It's removed when it ran, when the event is triggered again, and when the event or job is deleted.
 - When a node script doesn't take over its pending resume, for example because the script no longer exists or fails before its phases run, the resume is removed once that script ends.
   The node then no longer waits, so the event can end. The sliding window cleanup also removes past resume tasks that no node waits for anymore.
-- A resume that never ran, for example because the DataMiner Agent was down at that moment, fails the event once it's more than the past range of the sliding window (1 hour) overdue:
+- A resume that never ran, for example because the DataMiner Agent was down at that moment, fails the event once it's more than 5 minutes overdue:
   "The orchestration of node 'x' was not resumed: the resume that was due at 2026-11-06 10:15:00Z did not run.". The event is reported to MediaOps.PLAN, and can be retried.
-  This is done by `SyncCurrentSlidingWindow(IMediaOpsPlanHelper)`; the overload without a MediaOps.PLAN helper keeps such resumes.
+  This is checked after every execution of orchestration events, for the events that execution didn't handle itself, and by `SyncCurrentSlidingWindow(IMediaOpsPlanHelper)`.
+  The overload without a MediaOps.PLAN helper keeps such resumes.
 - A resumed execution continues at the wait, without evaluating the earlier phases again.
   When the phases of the script changed in the meantime, it walks all phases from the first one instead, and waits start their timeout anew.
 - Only the phases that are waiting are resumed, including phases of the global orchestration script.
@@ -781,10 +800,16 @@ Any resume that was still scheduled for the node is replaced.
 
 An event that already ran is triggered again with `RetryEvents` (see [Retry an event](#retry-an-event)).
 
-Only one execution at a time can run the phases of a node for an event. A second one stops right away with
+Only one execution at a time can run the phases of a node for an event, across the whole DataMiner System. A second one stops right away with
 "The phases of node 'x' are already being executed for this event by another execution. This execution was stopped.".
-This doesn't fail the event: the execution that runs the phases saves the result. Only a global script that runs the node with `OrchestrateNode` sees it as a failure of the node, because it can't continue before the node is done.
-This guard lives in the SLAutomation process, so it only covers executions on the same DataMiner Agent, and is released when that process stops.
+This doesn't fail the event: the execution that runs the phases saves the result. A global script that runs the node with `TryOrchestrateNode` gets the node back as `Skipped`.
+
+The guard is a lock on the `MOL Lock Manager` element, which the MediaOps Live solution installs.
+
+- A script with phases that runs for a node of an event needs that element. When it can't be reached, the script fails with
+  "Unable to reach the Lock Manager element 'MOL Lock Manager', which is needed to execute orchestration phases: ...". It never continues without the lock.
+- The lock is released automatically 1 minute after the script timeout, so a lock that is left behind, for example because a DataMiner Agent went down, doesn't block the node forever.
+- A script that is still running at that moment, because it raised its own timeout, no longer releases the lock: by then, another execution may own it.
 
 ### Context
 
@@ -795,14 +820,14 @@ Every phase and status method receives an `OrchestrationPhaseContext`:
 | `Engine` | The link with the SLAutomation process. |
 | `Job.Reference`, `Job.Name`, `Job.MonitoringService` | The job the orchestration runs for, read once per execution. |
 | `Node.Values` | The read-only values of the current node. |
-| `Node.WritableValues` | The read/write values of the current node, available only when the script runs for an event node. |
+| `Node.WritableValues` | The read/write values of the current node. |
 | `Node.ForNode(node)` | The read-only values of another node in the job. |
-| `Node.Id`, `Node.Label` | The node the orchestration runs for. |
+| `Node.Id`, `Node.Label`, `Node.OrchestrationScriptName` | The node the orchestration runs for. `null` when the script doesn't run for a node of an event. |
 | `Event` | The event: `Id`, `Name`, `Type`, its `Nodes` (`Id`, `Label`, `OrchestrationScriptName`) and its `Connections` (`SourceNodeId`, `DestinationNodeId`). |
 
 The phases are methods of the script, so they can also use the script itself, for example `GetParameterValue` or `InputValues`.
 
-#### Job context values
+#### Node values
 
 `context.Node.Values` reads the plain text values stored per job and node. A phase writes what later phases, later executions and later events of the node need,
 for example the ID of the cloud service it started, so the stop event can tear it down. The values survive the end of the execution, a failure, and a restart of the system.
@@ -821,9 +846,12 @@ string streamUrl = context.Node.ForNode(transport.Id).Get("streamUrl");
 ```
 
 - A node only writes its own values; keys of different nodes never collide. The values of other nodes can be read, not changed.
+- `Node.Values` is read-only and can't be cast to the writable values; write through `Node.WritableValues`.
+- Outside a node of an event, for example in a global script, `Node.Values` and `Node.WritableValues` throw an `InvalidOperationException` that explains why. They are never `null`.
 - `ForNode` accepts the ID or label of a node of the current event, or the ID of a node that only takes part in other events of the job.
   Labels of nodes of other events aren't accepted, because a label can differ per event. A node that isn't part of the job fails with "node 'x' is not part of the job".
 - A key is at most 128 characters, a value at most 4,096 characters, and a node holds at most 50 keys per job. Writes beyond a limit fail; keys and values are never trimmed.
+  The number of keys is checked before a new key is stored, so executions that add keys for the same node at the same time can exceed it.
 - Values are read from the system on every access, because another event of the same node can change them in the meantime.
 - The values are removed when the job is deleted.
 
@@ -839,7 +867,7 @@ string streamUrl = context.Node.ForNode(transport.Id).Get("streamUrl");
 | Global script of an event | Stored per event and global script | Resumed by a scheduler task | Yes | No |
 | Run manually | Only for this execution | Wait in-process | No | No |
 
-Using an unavailable feature fails with an explicit message, for example "The job context values are only available when the script runs for a node of an event.".
+Using an unavailable feature fails with an explicit message, for example "The values of a node are only available when the script runs for a node of an event.".
 
 ### Orchestrate nodes from a global script
 
@@ -848,18 +876,18 @@ A global script runs the script of a node with `OrchestrateNode` or `TryOrchestr
 ```csharp
 public override void Orchestrate(IEngine engine)
 {
-    if (TryGetNodeConfiguration("Transport", out NodeConfiguration transport))
-    {
-        // Throws an OrchestrationNodeFailedException when the node fails.
-        OrchestrateNode(transport);
-    }
-
     if (TryGetNodeConfiguration("Backup", out NodeConfiguration backup))
     {
-        NodeOrchestrationResult result = TryOrchestrateNode(backup);
-        if (!result.IsSuccess)
+        // Continues, whatever the outcome of the node.
+        OrchestrateNode(backup);
+    }
+
+    if (TryGetNodeConfiguration("Transport", out NodeConfiguration transport))
+    {
+        NodeOrchestrationResult result = TryOrchestrateNode(transport);
+        if (result.IsFailed)
         {
-            engine.GenerateInformation($"Backup not available: {result.FailureReason}");
+            throw new InvalidOperationException($"Transport is not available: {result.Message}");
         }
     }
 
@@ -867,19 +895,31 @@ public override void Orchestrate(IEngine engine)
 }
 ```
 
-- `OrchestrateNode` throws an `OrchestrationNodeFailedException` when the node reports an immediate failure. Unless the global script catches it, the event fails with
-  "Error during global orchestration: Node 'Transport' failed: Phase 'spin-up' failed: Encoder offline.", without a stack trace.
-- `TryOrchestrateNode` doesn't throw. It returns a `NodeOrchestrationResult` with `IsSuccess` and `FailureReason`.
-- When a node suspends for a long phase wait, the call returns and the global script continues with the next node; any failure after the node resumes is reported on the event.
-  A failure the global script handled this way doesn't fail the event; the failed phases of the node remain visible through [the phases of the event](#read-the-phases-of-an-event).
-- `IsExecuted` is `false` when nothing was run: the node has no orchestration script, or the script doesn't run as the global script of an event.
-- A node run by a global script can suspend for a long phase wait, allowing the global script to continue orchestrating other nodes.
-  The resumed node reports later failures on the event.
-- Its phase statuses are stored per event and node like for any node script. When the event is retried, the global script runs again, and the node continues where it stopped.
+- `OrchestrateNode` runs the node and continues, also when the node failed. The failure is written to the script log, but it doesn't fail the global script or the event.
+  This is how `OrchestrateNode` always behaved, so existing global scripts keep working unchanged.
+- `TryOrchestrateNode` returns a `NodeOrchestrationResult`, so the global script decides what the outcome means. It never throws for a node that failed.
+- Both only run the node in the global script of an event. Its phase statuses are stored per event and node like for any node script.
+  When the event is retried, the global script runs again, and the node continues where it stopped.
 
-> [!NOTE]
-> Before this version, `OrchestrateNode` ignored the result of the node, and the event completed even when the node failed.
-> Global scripts that relied on this should use `TryOrchestrateNode`.
+`NodeOrchestrationResult.State` is one of:
+
+- `Completed`: the orchestration of the node is done. `IsCompleted` is `true`.
+- `Suspended`: the node waits on a phase and continues later, in a scheduled resume. `IsSuspended` is `true`, and `Message` tells when it resumes.
+- `Failed`: the node failed. `IsFailed` is `true`, and `Message` holds the reason.
+- `Skipped`: another execution is orchestrating the node for this event, so the script of the node was not run.
+- `NotExecuted`: nothing was run, because the node has no orchestration script or the calling script doesn't run as the global script of an event.
+
+> [!IMPORTANT]
+> A node that is `Suspended` is not done. The call returns so the global script can continue with other nodes, but anything that needs the node to be ready must wait for it.
+> Check `IsCompleted` instead of the absence of a failure, or define the global script with phases and wait on the phase of the node:
+>
+> ```csharp
+> Phase.Execute("orchestrate-transport", OrchestrateTransport),   // runs the node with TryOrchestrateNode
+> Phase.WaitFor(node: "Transport", phaseKey: "spin-up").Timeout(TimeSpan.FromMinutes(30)),
+> Phase.Execute("connect", Connect),
+> ```
+>
+> A failure after the node resumes is reported on the event, not to the global script.
 
 ### Read the phases of an event
 
@@ -890,9 +930,11 @@ IReadOnlyList<OrchestrationEventPhase> phases = api.Orchestration.GetEventPhases
 
 foreach (OrchestrationEventPhase phase in phases)
 {
-    // For example: "node-a/spin-up: Failed (Encoder ENC-A is offline.)"
+    // For example: "node-a/spin-up: Failed"
     string line = $"{phase.NodeId}/{phase.Key}: {phase.State}";
-    string reason = phase.FailureReason;
+
+    // For example: "Encoder ENC-A is offline."
+    string message = phase.Message;
 }
 ```
 
@@ -901,14 +943,13 @@ foreach (OrchestrationEventPhase phase in phases)
 | `NodeId` | The node the phase belongs to. |
 | `Key`, `Order` | The key of the phase and its position in the script. |
 | `State` | `NotStarted`, `InProgress`, `Completed` or `Failed`. |
-| `Message` | The last message the phase or its status method reported. |
-| `FailureReason` | The message when the phase failed, otherwise `null`. |
+| `Message` | The last message the phase or its status method reported. For a failed phase, this is the reason why it failed. |
 | `LastUpdated`, `Started`, `Ended` | When the status was last recorded, and when the phase was last executed and ended. |
 
-- The phases are read once, the first time `Phases` is accessed. Read the event again to see later changes.
-- Only phases of node scripts are stored. An event without node scripts with phases, or that didn't run yet, has no phases.
+- The result is a snapshot. Call `GetEventPhases` again, or subscribe, to see later changes.
+- An event without scripts with phases, or that didn't run yet, has no phases.
 
-To read the phases of many events, for example to list events with their progress, use `GetEventPhases` instead: it reads them in one go instead of once per event.
+`GetEventPhases` takes several event IDs, so the phases of many events, for example to list events with their progress, are read in one go instead of once per event.
 
 ```csharp
 IReadOnlyDictionary<Guid, IReadOnlyList<OrchestrationEventPhase>> phasesByEvent = api.Orchestration.GetEventPhases(eventIds);
@@ -934,7 +975,7 @@ using (OrchestrationEventPhasesSubscription subscription = api.Orchestration.Sub
 ```
 
 - Every change carries all current phases of the node, not only the phase that changed, so it can replace what was shown for that node.
-- `IsRemoved` is `true` when the node no longer has phases, for example because the event was deleted.
+- `IsRemoved` is `true` when the phases of the node were removed, for example because the event was deleted. A node whose script recorded no phases is not removed.
 - A phase status is written whenever it's evaluated, so a node that waits reports a change on every poll.
 - The subscription must be disposed when no longer needed.
 
@@ -942,7 +983,7 @@ The GQI data sources `ORC-GQIDS-Events` (phase summary per event) and `ORC-GQIDS
 
 ### Storage
 
-Phase statuses and job context values are stored in the `(slc)orchestration` DOM module:
+Phase statuses and node values are stored in the `(slc)orchestration` DOM module:
 
 - **Orchestration Node Phases**: one instance per event and node, with the status, message, start and end time of every phase, and the pending resume. It is removed with the event.
 - **Orchestration Node Context Value**: one instance per job, node and key. It is removed with the job.
