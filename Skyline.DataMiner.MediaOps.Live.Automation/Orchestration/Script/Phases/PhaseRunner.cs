@@ -252,7 +252,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			return status.State == PhaseState.Failed ? PhaseRunResult.Failure(FormatFailure($"phase '{phase.Key}'", status)) : null;
 		}
 
-		/// <param name="polled">The status that was retrieved just before the wait, so the wait does not start with a second poll.</param>
+		// 'polled' is the status that was retrieved just before the wait, so the wait does not start with a second poll.
 		private PhaseRunResult RunWait(WaitTarget target, int index, DateTimeOffset? waitStarted, TimeSpan pollingInterval, TimeSpan timeout, string waitingPhaseKey, PhaseStatus polled = null)
 		{
 			DateTimeOffset started = waitStarted ?? _now();
