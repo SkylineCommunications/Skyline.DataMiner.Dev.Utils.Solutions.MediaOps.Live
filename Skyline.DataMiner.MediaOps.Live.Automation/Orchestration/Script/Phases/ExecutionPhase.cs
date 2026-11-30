@@ -4,6 +4,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 	/// <summary>
 	/// A phase that performs work, identified by a key that is unique within the orchestration script.
+	/// A phase does not change once it is created: <see cref="WithStatus"/>, <see cref="PollEvery"/> and <see cref="Timeout"/> return a new phase.
 	/// </summary>
 	public sealed class ExecutionPhase : OrchestrationPhase
 	{
@@ -16,6 +17,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 			Key = key;
 			ExecuteMethod = execute ?? throw new ArgumentNullException(nameof(execute));
+		}
+
+		private ExecutionPhase(ExecutionPhase source)
+		{
+			Key = source.Key;
+			ExecuteMethod = source.ExecuteMethod;
+			StatusMethod = source.StatusMethod;
+			PollingInterval = source.PollingInterval;
+			TimeoutDuration = source.TimeoutDuration;
 		}
 
 		/// <summary>
@@ -39,11 +49,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// see <see cref="PollEvery"/> and <see cref="Timeout"/>.
 		/// </summary>
 		/// <param name="status">The status method.</param>
-		/// <returns>This phase.</returns>
+		/// <returns>A new phase with the status method; this phase is not changed.</returns>
 		public ExecutionPhase WithStatus(Func<OrchestrationPhaseContext, PhaseStatus> status)
 		{
-			StatusMethod = status ?? throw new ArgumentNullException(nameof(status));
-			return this;
+			if (status == null)
+			{
+				throw new ArgumentNullException(nameof(status));
+			}
+
+			return new ExecutionPhase(this) { StatusMethod = status };
 		}
 
 		/// <summary>
@@ -51,7 +65,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// Only applies to a phase with a status method, and not when a wait phase is defined for this phase: that wait then does the polling.
 		/// </summary>
 		/// <param name="interval">The polling interval.</param>
-		/// <returns>This phase.</returns>
+		/// <returns>A new phase with the polling interval; this phase is not changed.</returns>
 		public ExecutionPhase PollEvery(TimeSpan interval)
 		{
 			if (interval <= TimeSpan.Zero)
@@ -59,8 +73,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				throw new ArgumentOutOfRangeException(nameof(interval), "The polling interval must be positive.");
 			}
 
-			PollingInterval = interval;
-			return this;
+			return new ExecutionPhase(this) { PollingInterval = interval };
 		}
 
 		/// <summary>
@@ -68,7 +81,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// Only applies to a phase with a status method, and not when a wait phase is defined for this phase: that wait then does the polling.
 		/// </summary>
 		/// <param name="timeout">The timeout.</param>
-		/// <returns>This phase.</returns>
+		/// <returns>A new phase with the timeout; this phase is not changed.</returns>
 		public ExecutionPhase Timeout(TimeSpan timeout)
 		{
 			if (timeout <= TimeSpan.Zero)
@@ -76,8 +89,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				throw new ArgumentOutOfRangeException(nameof(timeout), "The timeout must be positive.");
 			}
 
-			TimeoutDuration = timeout;
-			return this;
+			return new ExecutionPhase(this) { TimeoutDuration = timeout };
 		}
 
 		/// <inheritdoc/>

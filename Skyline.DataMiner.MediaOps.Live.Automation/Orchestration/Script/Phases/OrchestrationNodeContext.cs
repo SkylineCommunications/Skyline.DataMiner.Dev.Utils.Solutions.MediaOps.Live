@@ -3,28 +3,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	using System;
 
 	/// <summary>
-	/// The node the orchestration runs for.
+	/// The node the orchestration runs for, with its values.
+	/// Its ID, label and orchestration script name are <see langword="null"/> when the script does not run for a node of an event.
 	/// </summary>
-	public sealed class OrchestrationNodeContext
+	public sealed class OrchestrationNodeContext : OrchestrationEventNode
 	{
 		private readonly OrchestrationNodeValues _values;
 
-		internal OrchestrationNodeContext(string id, string label, OrchestrationNodeValues values)
+		internal OrchestrationNodeContext(string id, string label, OrchestrationNodeValues values, string orchestrationScriptName = null)
+			: base(id, label, orchestrationScriptName)
 		{
-			Id = id;
-			Label = label;
 			_values = values ?? throw new ArgumentNullException(nameof(values));
 		}
-
-		/// <summary>
-		/// Gets the ID of the node, or <see langword="null"/> when the script does not run for a node of an event.
-		/// </summary>
-		public string Id { get; }
-
-		/// <summary>
-		/// Gets the label of the node, or <see langword="null"/> when it has none.
-		/// </summary>
-		public string Label { get; }
 
 		/// <summary>
 		/// Gets the read-only values of this node, kept for the lifetime of the job.

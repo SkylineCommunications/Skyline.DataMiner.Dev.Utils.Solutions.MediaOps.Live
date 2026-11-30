@@ -37,16 +37,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// A phase that never reported a status is treated as <see cref="PhaseState.NotStarted"/>.
 		/// </summary>
 		/// <param name="node">The ID or label of the node.</param>
-		/// <param name="phase">The key of the phase of that node to wait for.</param>
+		/// <param name="phaseKey">The key of the phase of that node to wait for.</param>
 		/// <returns>The phase.</returns>
-		public static WaitPhase WaitFor(string node, string phase)
+		public static WaitPhase WaitFor(string node, string phaseKey)
 		{
 			if (node == null)
 			{
 				throw new ArgumentNullException(nameof(node));
 			}
 
-			return new WaitPhase(phase, node);
+			return new WaitPhase(phaseKey, node);
 		}
 	}
 }

@@ -908,7 +908,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
     {
         public System.DateTimeOffset? Ended { get; }
         public System.Guid EventId { get; }
-        public string FailureReason { get; }
         public string Key { get; }
         public System.DateTimeOffset? LastUpdated { get; }
         public string Message { get; }

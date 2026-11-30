@@ -626,7 +626,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			var wait = Phase.WaitFor("spin-up").PollEvery(pollEvery);
 			if (timeout.HasValue)
 			{
-				wait.Timeout(timeout.Value);
+				wait = wait.Timeout(timeout.Value);
 			}
 
 			return new OrchestrationPhase[]

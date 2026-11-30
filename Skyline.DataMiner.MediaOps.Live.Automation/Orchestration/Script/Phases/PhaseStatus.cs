@@ -49,14 +49,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// <summary>
 		/// Creates a status indicating the phase failed. The reason is shown to the operator, on the phase and in the failure info of the event.
 		/// </summary>
-		/// <param name="reason">The reason why the phase failed.</param>
+		/// <param name="reason">The reason why the phase failed, available as <see cref="Message"/>.</param>
 		/// <returns>The status.</returns>
 		public static PhaseStatus Failed(string reason = null) => new PhaseStatus(PhaseState.Failed, reason);
-
-		/// <summary>
-		/// Gets the reason why the phase failed, or <see langword="null"/> when it did not fail.
-		/// </summary>
-		public string FailureReason => State == PhaseState.Failed ? Message : null;
 
 		/// <inheritdoc/>
 		public override string ToString()

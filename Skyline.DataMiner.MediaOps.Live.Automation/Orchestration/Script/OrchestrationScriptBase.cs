@@ -410,11 +410,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				var store = new NodePhasesStatusStore(orchestration.NodePhases, jobInfoId, eventId, nodeId, phases);
 				var resumeScheduler = new OrchestrationResumeScheduler(engine.GetUserConnection());
 				var eventNodes = new StoredEventNodes(orchestration.NodePhases, eventId, nodeId, nodes, () => LoadJobNodes(engine));
+				NodeConfiguration node = nodes?.FirstOrDefault(x => x.NodeId == nodeId);
 
 				var context = new OrchestrationPhaseContext(
 					engine,
 					new OrchestrationJobContext(LoadJobInfo(engine)),
-					new OrchestrationNodeContext(nodeId, nodes?.FirstOrDefault(x => x.NodeId == nodeId)?.NodeLabel, OrchestrationNodeValues.Create(orchestration.NodeContextValues, jobInfoId, nodeId, eventNodes)),
+					new OrchestrationNodeContext(nodeId, node?.NodeLabel, OrchestrationNodeValues.Create(orchestration.NodeContextValues, jobInfoId, nodeId, eventNodes), node?.OrchestrationScriptName),
 					OrchestrationEventContext.From(EventConfiguration));
 
 				return NodePhasesExecution.Run(phases, context, store, resumeScheduler, eventId, IsResume(), eventNodes, canSuspend: !IsFlagSet(OrchestrationScriptInternalInput.HoldWaitsMetadataKey));

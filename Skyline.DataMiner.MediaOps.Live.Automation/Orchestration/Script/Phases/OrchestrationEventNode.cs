@@ -3,7 +3,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	/// <summary>
 	/// A node of the event the orchestration runs for.
 	/// </summary>
-	public sealed class OrchestrationEventNode
+	public class OrchestrationEventNode
 	{
 		internal OrchestrationEventNode(string id, string label, string orchestrationScriptName)
 		{

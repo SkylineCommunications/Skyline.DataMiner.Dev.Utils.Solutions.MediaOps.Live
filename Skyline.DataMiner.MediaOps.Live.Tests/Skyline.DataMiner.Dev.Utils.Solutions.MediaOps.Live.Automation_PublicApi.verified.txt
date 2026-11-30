@@ -311,7 +311,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
         public System.Collections.Generic.IReadOnlyList<Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.OrchestrationEventNode> Nodes { get; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums.EventType Type { get; }
     }
-    public sealed class OrchestrationEventNode
+    public class OrchestrationEventNode
     {
         public string Id { get; }
         public string Label { get; }
@@ -324,10 +324,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
         public string Name { get; }
         public string Reference { get; }
     }
-    public sealed class OrchestrationNodeContext
+    public sealed class OrchestrationNodeContext : Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.OrchestrationEventNode
     {
-        public string Id { get; }
-        public string Label { get; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.IOrchestrationValues Values { get; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.IOrchestrationWritableValues WritableValues { get; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.IOrchestrationValues ForNode(string node) { }
@@ -344,11 +342,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
     {
         public static Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.ExecutionPhase Execute(string key, System.Func<Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.OrchestrationPhaseContext, Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.PhaseStatus> execute) { }
         public static Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.WaitPhase WaitFor(string phaseKey) { }
-        public static Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.WaitPhase WaitFor(string node, string phase) { }
+        public static Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.WaitPhase WaitFor(string node, string phaseKey) { }
     }
     public sealed class PhaseStatus
     {
-        public string FailureReason { get; }
         public string Message { get; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums.PhaseState State { get; }
         public override string ToString() { }

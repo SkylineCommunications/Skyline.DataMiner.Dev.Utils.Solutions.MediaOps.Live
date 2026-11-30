@@ -54,13 +54,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
 
 		/// <summary>
 		/// Gets the message that explains the state, or <see langword="null"/> when there is none.
+		/// For a phase that is <see cref="PhaseState.Failed"/>, this is the reason why it failed.
 		/// </summary>
 		public string Message { get; }
-
-		/// <summary>
-		/// Gets the reason why the phase failed, or <see langword="null"/> when it did not fail.
-		/// </summary>
-		public string FailureReason => State == PhaseState.Failed ? Message : null;
 
 		/// <summary>
 		/// Gets the moment the status was last updated.

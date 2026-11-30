@@ -4,6 +4,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	/// Read and write access to plain text values stored by orchestration phases.
 	/// Values are stored as plain text and are not meant for secrets.
 	/// A key is at most 128 characters, a value at most 4,096 characters, and at most 50 keys are stored.
+	/// The number of keys is checked before a new key is stored, so executions that add keys at the same time can exceed it.
 	/// </summary>
 	public interface IOrchestrationWritableValues : IOrchestrationValues
 	{

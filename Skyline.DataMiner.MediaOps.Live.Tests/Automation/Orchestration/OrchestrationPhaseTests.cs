@@ -417,6 +417,32 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			Assert.ThrowsExactly<ArgumentNullException>(() => Phase.Execute("key", null));
 			Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Phase.WaitFor("key").PollEvery(TimeSpan.Zero));
 			Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Phase.WaitFor("key").Timeout(TimeSpan.FromSeconds(-1)));
+			Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Phase.Execute("key", _ => PhaseStatus.Completed()).PollEvery(TimeSpan.Zero));
+			Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Phase.Execute("key", _ => PhaseStatus.Completed()).Timeout(TimeSpan.Zero));
+		}
+
+		[TestMethod]
+		public void OrchestrationPhases_Declaration_ReturnsANewPhaseAndLeavesTheOriginalUnchanged()
+		{
+			ExecutionPhase execute = Phase.Execute("spin-up", _ => PhaseStatus.Completed());
+			ExecutionPhase configured = execute.WithStatus(_ => PhaseStatus.Completed()).PollEvery(TimeSpan.FromSeconds(5)).Timeout(TimeSpan.FromMinutes(1));
+
+			Assert.IsNull(execute.StatusMethod);
+			Assert.IsNull(execute.PollingInterval);
+			Assert.IsNull(execute.TimeoutDuration);
+			Assert.IsNotNull(configured.StatusMethod);
+			Assert.AreEqual(TimeSpan.FromSeconds(5), configured.PollingInterval);
+			Assert.AreEqual(TimeSpan.FromMinutes(1), configured.TimeoutDuration);
+
+			WaitPhase wait = Phase.WaitFor("Transport", "spin-up");
+			WaitPhase slow = wait.PollEvery(TimeSpan.FromMinutes(1)).Timeout(TimeSpan.FromHours(1));
+
+			Assert.AreEqual(WaitPhase.DefaultPollingInterval, wait.PollingInterval);
+			Assert.AreEqual(WaitPhase.DefaultTimeout, wait.TimeoutDuration);
+			Assert.AreEqual(TimeSpan.FromMinutes(1), slow.PollingInterval);
+			Assert.AreEqual(TimeSpan.FromHours(1), slow.TimeoutDuration);
+			Assert.AreEqual("Transport", slow.Node);
+			Assert.AreEqual("spin-up", slow.PhaseKey);
 		}
 
 		[TestMethod]
@@ -437,7 +463,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.AreEqual(1, calls, "Expected a script timeout not to be retried.");
 			Assert.AreEqual(PhaseState.Failed, runner.Statuses["spin-up"].State);
-			Assert.AreEqual("The script timed out while retrieving the status of phase 'spin-up'.", runner.Statuses["spin-up"].FailureReason);
+			Assert.AreEqual("The script timed out while retrieving the status of phase 'spin-up'.", runner.Statuses["spin-up"].Message);
 		}
 
 		[TestMethod]
@@ -447,7 +473,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.ThrowsExactly<ScriptTimeoutException>(() => runner.Run());
 
-			Assert.AreEqual("The script timed out while executing phase 'spin-up'.", runner.Statuses["spin-up"].FailureReason);
+			Assert.AreEqual("The script timed out while executing phase 'spin-up'.", runner.Statuses["spin-up"].Message);
 		}
 
 		[TestMethod]
@@ -463,7 +489,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.ThrowsExactly<ScriptTimeoutException>(() => runner.Run());
 
-			Assert.AreEqual("The script timed out while waiting on phase 'spin-up'.", runner.Statuses["configure"].FailureReason);
+			Assert.AreEqual("The script timed out while waiting on phase 'spin-up'.", runner.Statuses["configure"].Message);
 		}
 
 		[TestMethod]

@@ -50,6 +50,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 
 			if (target == null)
 			{
+				// Counting and creating are separate calls, so writers that add keys at the same time can exceed the limit: it guards against growth, it is not an exact cap.
 				if (Count(CreateNodeFilter(jobInfoId, nodeId)) >= MaxKeysPerNode)
 				{
 					throw new InvalidOperationException($"Node '{nodeId}' already holds the maximum of {MaxKeysPerNode} keys.");

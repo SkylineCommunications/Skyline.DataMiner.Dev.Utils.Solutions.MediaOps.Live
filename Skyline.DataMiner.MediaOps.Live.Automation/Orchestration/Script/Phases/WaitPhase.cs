@@ -7,6 +7,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	/// <summary>
 	/// A phase that waits until another phase reports <see cref="PhaseState.Completed"/>.
 	/// A wait phase is not shown as a phase of its own; what it waits for is reported on the phase defined after it.
+	/// A phase does not change once it is created: <see cref="PollEvery"/> and <see cref="Timeout"/> return a new phase.
 	/// </summary>
 	public sealed class WaitPhase : OrchestrationPhase
 	{
@@ -29,6 +30,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			Node = node;
 		}
 
+		private WaitPhase(WaitPhase source)
+		{
+			PhaseKey = source.PhaseKey;
+			Node = source.Node;
+			PollingInterval = source.PollingInterval;
+			TimeoutDuration = source.TimeoutDuration;
+		}
+
 		/// <summary>
 		/// Gets the key of the phase that is waited for.
 		/// </summary>
@@ -47,7 +56,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// Sets the interval at which the status of the phase is polled. Defaults to 10 seconds.
 		/// </summary>
 		/// <param name="interval">The polling interval.</param>
-		/// <returns>This phase.</returns>
+		/// <returns>A new phase with the polling interval; this phase is not changed.</returns>
 		public WaitPhase PollEvery(TimeSpan interval)
 		{
 			if (interval <= TimeSpan.Zero)
@@ -55,15 +64,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				throw new ArgumentOutOfRangeException(nameof(interval), "The polling interval must be positive.");
 			}
 
-			PollingInterval = interval;
-			return this;
+			return new WaitPhase(this) { PollingInterval = interval };
 		}
 
 		/// <summary>
 		/// Sets how long to wait before the phase defined after this wait is marked as failed. Defaults to 10 minutes.
 		/// </summary>
 		/// <param name="timeout">The timeout.</param>
-		/// <returns>This phase.</returns>
+		/// <returns>A new phase with the timeout; this phase is not changed.</returns>
 		public WaitPhase Timeout(TimeSpan timeout)
 		{
 			if (timeout <= TimeSpan.Zero)
@@ -71,8 +79,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				throw new ArgumentOutOfRangeException(nameof(timeout), "The timeout must be positive.");
 			}
 
-			TimeoutDuration = timeout;
-			return this;
+			return new WaitPhase(this) { TimeoutDuration = timeout };
 		}
 
 		/// <inheritdoc/>

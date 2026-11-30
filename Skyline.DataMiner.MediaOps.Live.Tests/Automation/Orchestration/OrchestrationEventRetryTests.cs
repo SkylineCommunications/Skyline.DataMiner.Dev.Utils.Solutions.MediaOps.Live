@@ -141,13 +141,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 				var failed = phases.Single(x => x.Key == "configure");
 				Assert.AreEqual(PhaseState.Failed, failed.State);
-				Assert.AreEqual("Encoder offline.", failed.FailureReason);
+				Assert.AreEqual("Encoder offline.", failed.Message);
 				Assert.AreEqual(1, failed.Order);
 
 				var inProgress = phases.Single(x => x.Key == "go-live");
 				Assert.AreEqual(PhaseState.InProgress, inProgress.State);
 				Assert.AreEqual("Starting.", inProgress.Message);
-				Assert.IsNull(inProgress.FailureReason);
 				Assert.IsNull(inProgress.Ended);
 			}
 		}
@@ -161,13 +160,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.IsEmpty(api.Orchestration.GetEventPhases(new[] { ev.ID })[ev.ID]);
 			Assert.IsEmpty(api.Orchestration.GetEventPhases(new[] { Guid.NewGuid() }).Values.Single());
-		}
-
-		[TestMethod]
-		public void PhaseStatus_Failed_ExposesTheReason()
-		{
-			Assert.AreEqual("Encoder offline.", PhaseStatus.Failed("Encoder offline.").FailureReason);
-			Assert.IsNull(PhaseStatus.InProgress("Encoder offline.").FailureReason);
 		}
 
 		[TestMethod]
