@@ -5,11 +5,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	/// </summary>
 	public sealed class NodeOrchestrationResult
 	{
-		private NodeOrchestrationResult(string nodeId, bool isExecuted, string failureReason)
+		private NodeOrchestrationResult(string nodeId, NodeOrchestrationState state, string message)
 		{
 			NodeId = nodeId;
-			IsExecuted = isExecuted;
-			FailureReason = failureReason;
+			State = state;
+			Message = message;
 		}
 
 		/// <summary>
@@ -18,25 +18,40 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		public string NodeId { get; }
 
 		/// <summary>
-		/// Gets a value indicating whether the orchestration script of the node was run.
-		/// It isn't run when the node has no orchestration script, or when the script doesn't run as the global script of an event.
+		/// Gets the state of the node.
 		/// </summary>
-		public bool IsExecuted { get; }
+		public NodeOrchestrationState State { get; }
 
 		/// <summary>
-		/// Gets a value indicating whether the node did not fail.
+		/// Gets the explanation of the state: why the node failed or was skipped, or when a suspended node resumes.
+		/// <see langword="null"/> when there is none.
 		/// </summary>
-		public bool IsSuccess => FailureReason == null;
+		public string Message { get; }
 
 		/// <summary>
-		/// Gets the reason why the node failed, or <see langword="null"/> when it did not fail.
+		/// Gets a value indicating whether the orchestration of the node is done.
 		/// </summary>
-		public string FailureReason { get; }
+		public bool IsCompleted => State == NodeOrchestrationState.Completed;
 
-		internal static NodeOrchestrationResult NotExecuted(string nodeId) => new NodeOrchestrationResult(nodeId, false, null);
+		/// <summary>
+		/// Gets a value indicating whether the orchestration of the node is not done yet because it waits on a phase.
+		/// It continues later, so anything that needs the node to be done must wait for it.
+		/// </summary>
+		public bool IsSuspended => State == NodeOrchestrationState.Suspended;
 
-		internal static NodeOrchestrationResult Succeeded(string nodeId) => new NodeOrchestrationResult(nodeId, true, null);
+		/// <summary>
+		/// Gets a value indicating whether the orchestration of the node failed.
+		/// </summary>
+		public bool IsFailed => State == NodeOrchestrationState.Failed;
 
-		internal static NodeOrchestrationResult Failed(string nodeId, string failureReason) => new NodeOrchestrationResult(nodeId, true, failureReason);
+		internal static NodeOrchestrationResult NotExecuted(string nodeId) => new NodeOrchestrationResult(nodeId, NodeOrchestrationState.NotExecuted, null);
+
+		internal static NodeOrchestrationResult Completed(string nodeId) => new NodeOrchestrationResult(nodeId, NodeOrchestrationState.Completed, null);
+
+		internal static NodeOrchestrationResult Suspended(string nodeId, string message) => new NodeOrchestrationResult(nodeId, NodeOrchestrationState.Suspended, message);
+
+		internal static NodeOrchestrationResult Skipped(string nodeId, string reason) => new NodeOrchestrationResult(nodeId, NodeOrchestrationState.Skipped, reason);
+
+		internal static NodeOrchestrationResult Failed(string nodeId, string reason) => new NodeOrchestrationResult(nodeId, NodeOrchestrationState.Failed, reason);
 	}
 }

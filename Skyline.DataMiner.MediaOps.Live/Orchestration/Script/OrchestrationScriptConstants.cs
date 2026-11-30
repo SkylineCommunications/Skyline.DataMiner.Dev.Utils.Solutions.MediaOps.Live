@@ -10,5 +10,6 @@
 		internal static readonly string ScriptOutputRequestScriptInfoKey = "OrchestrationScriptOutput";
 		internal static readonly string ScriptOutputError = "OrchestrationScriptError";
 		internal static readonly string ScriptOutputSkipped = "OrchestrationScriptSkipped";
+		internal static readonly string ScriptOutputSuspended = "OrchestrationScriptSuspended";
 	}
 }

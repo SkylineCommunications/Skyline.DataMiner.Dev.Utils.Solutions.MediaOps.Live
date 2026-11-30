@@ -30,18 +30,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		private const string NodeId = "node-a";
 
 		[TestMethod]
-		public void OrchestrateNode_NodeFails_FailsTheGlobalScriptWithAReadableMessage()
+		public void OrchestrateNode_NodeFails_ContinuesTheGlobalScriptAndLogsTheFailure()
 		{
 			var simulation = new MediaOpsLiveSimulation();
 			var ev = SaveEvent(simulation.Api, "Script_Fail");
 			var script = new GlobalScript(useTry: false);
+			var engine = CreateEngine(simulation);
 
-			var output = script.OnRequestScriptInfoRequest(CreateEngine(simulation), CreateGlobalRequest(ev.ID));
+			var output = script.OnRequestScriptInfoRequest(engine, CreateGlobalRequest(ev.ID));
 
-			Assert.IsTrue(output.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputError, out string error));
-			StringAssert.StartsWith(error, "Node 'Transport' failed: ");
-			Assert.DoesNotContain(" at ", error, "Expected no stack trace.");
-			Assert.IsFalse(script.ContinuedAfterNode);
+			Assert.IsFalse(output.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputError, out string error), error);
+			Assert.IsTrue(script.ContinuedAfterNode);
+			Mock.Get(engine).Verify(e => e.GenerateInformation(It.Is<string>(message => message.StartsWith("The orchestration of node 'Transport' failed: "))), Times.Once);
 		}
 
 		[TestMethod]
@@ -68,10 +68,48 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.IsFalse(output.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputError, out string error), error);
 			Assert.IsTrue(script.ContinuedAfterNode);
-			Assert.IsTrue(script.Result.IsExecuted);
-			Assert.IsFalse(script.Result.IsSuccess);
+			Assert.AreEqual(NodeOrchestrationState.Failed, script.Result.State);
+			Assert.IsTrue(script.Result.IsFailed);
 			Assert.AreEqual(NodeId, script.Result.NodeId);
-			Assert.IsFalse(String.IsNullOrEmpty(script.Result.FailureReason));
+			Assert.IsFalse(String.IsNullOrEmpty(script.Result.Message));
+		}
+
+		[TestMethod]
+		public void TryOrchestrateNode_NodeWaitsOnAPhase_ReportsSuspendedInsteadOfCompleted()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var ev = SaveEvent(simulation.Api, "Script_Success");
+			simulation.Dms.Scripts.Single(x => x.Name == "Script_Success").OnOrchestrate = metadata =>
+				metadata[OrchestrationScriptInternalInput.OrchestrationLevelMetadataKey] == nameof(OrchestrationLevel.Node)
+					? new Dictionary<string, string> { [OrchestrationScriptConstants.ScriptOutputSuspended] = "Resumes later." }
+					: null;
+			var script = new GlobalScript(useTry: true);
+
+			script.OnRequestScriptInfoRequest(CreateEngine(simulation), CreateGlobalRequest(ev.ID));
+
+			Assert.AreEqual(NodeOrchestrationState.Suspended, script.Result.State);
+			Assert.IsTrue(script.Result.IsSuspended);
+			Assert.IsFalse(script.Result.IsCompleted);
+			Assert.AreEqual("Resumes later.", script.Result.Message);
+		}
+
+		[TestMethod]
+		public void TryOrchestrateNode_NodeOwnedByAnotherExecution_ReportsSkippedInsteadOfFailed()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var ev = SaveEvent(simulation.Api, "Script_Success");
+			simulation.Dms.Scripts.Single(x => x.Name == "Script_Success").OnOrchestrate = metadata =>
+				metadata[OrchestrationScriptInternalInput.OrchestrationLevelMetadataKey] == nameof(OrchestrationLevel.Node)
+					? new Dictionary<string, string> { [OrchestrationScriptConstants.ScriptOutputSkipped] = "Already being executed." }
+					: null;
+			var script = new GlobalScript(useTry: true);
+
+			script.OnRequestScriptInfoRequest(CreateEngine(simulation), CreateGlobalRequest(ev.ID));
+
+			Assert.AreEqual(NodeOrchestrationState.Skipped, script.Result.State);
+			Assert.IsFalse(script.Result.IsFailed);
+			Assert.IsFalse(script.Result.IsCompleted);
+			Assert.AreEqual("Already being executed.", script.Result.Message);
 		}
 
 		[TestMethod]
@@ -83,7 +121,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			script.OnRequestScriptInfoRequest(CreateEngine(simulation), CreateGlobalRequest(ev.ID));
 
-			Assert.IsTrue(script.Result.IsSuccess);
+			Assert.IsTrue(script.Result.IsCompleted);
 			var metadata = GetNodeScriptMetadata(simulation);
 			Assert.IsFalse(metadata.ContainsKey(OrchestrationScriptInternalInput.HoldWaitsMetadataKey));
 			Assert.AreEqual(NodeId, metadata[OrchestrationScriptInternalInput.NodeIdMetadataKey]);
@@ -102,6 +140,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			var firstOutput = script.OnRequestScriptInfoRequest(engine, CreateGlobalRequest(ev.ID));
 
 			Assert.IsFalse(firstOutput.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputError, out string firstError), firstError);
+			StringAssert.Contains(firstOutput.Data[OrchestrationScriptConstants.ScriptOutputSuspended], "resumes at");
 			Assert.HasCount(1, simulation.Api.Orchestration.NodePhases.GetPendingResumes(ev.ID));
 			var persisted = simulation.Api.Orchestration.GetEventPhases(new[] { ev.ID })[ev.ID].Single();
 			Assert.AreEqual(OrchestrationNodePhases.GlobalNodeId, persisted.NodeId);
@@ -110,6 +149,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			var resumeOutput = script.OnRequestScriptInfoRequest(engine, CreateGlobalRequest(ev.ID, resume: true));
 
 			Assert.IsFalse(resumeOutput.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputError, out string resumeError), resumeError);
+			Assert.IsFalse(resumeOutput.Data.ContainsKey(OrchestrationScriptConstants.ScriptOutputSuspended));
 			Assert.IsEmpty(simulation.Api.Orchestration.NodePhases.GetPendingResumes(ev.ID));
 			var completed = simulation.Api.Orchestration.GetEventPhases(new[] { ev.ID })[ev.ID].Single();
 			Assert.AreEqual(PhaseState.Completed, completed.State);
@@ -126,8 +166,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			script.ExecuteOrchestration(CreateEngine(simulation), false);
 
-			Assert.IsFalse(script.Result.IsExecuted);
-			Assert.IsTrue(script.Result.IsSuccess);
+			Assert.AreEqual(NodeOrchestrationState.NotExecuted, script.Result.State);
+			Assert.IsFalse(script.Result.IsCompleted);
 			Assert.HasCount(executedBefore, simulation.Dms.ExecutedScripts);
 		}
 

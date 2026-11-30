@@ -125,21 +125,26 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
     }
     public sealed class NodeOrchestrationResult
     {
-        public string FailureReason { get; }
-        public bool IsExecuted { get; }
-        public bool IsSuccess { get; }
+        public bool IsCompleted { get; }
+        public bool IsFailed { get; }
+        public bool IsSuspended { get; }
+        public string Message { get; }
         public string NodeId { get; }
+        public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.NodeOrchestrationState State { get; }
+    }
+    public enum NodeOrchestrationState
+    {
+        NotExecuted = 0,
+        Completed = 1,
+        Suspended = 2,
+        Skipped = 3,
+        Failed = 4,
     }
     public sealed class OrchestrationConnectionFailedException : System.Exception
     {
         public string DestinationNodeId { get; }
         public string FailureReason { get; }
         public string SourceNodeId { get; }
-    }
-    public sealed class OrchestrationNodeFailedException : System.Exception
-    {
-        public string FailureReason { get; }
-        public string NodeId { get; }
     }
     public abstract class OrchestrationScript : Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.OrchestrationScriptBase
     {

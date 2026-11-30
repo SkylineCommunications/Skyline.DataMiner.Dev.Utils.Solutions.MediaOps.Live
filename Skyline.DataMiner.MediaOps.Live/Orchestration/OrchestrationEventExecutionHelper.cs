@@ -929,10 +929,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				};
 			}
 
+			string suspensionInfo = null;
+			bool isSuspended = result.EntryPointResult?.Result is RequestScriptInfoOutput suspendedOutput
+				&& suspendedOutput.Data.TryGetValue(OrchestrationScriptConstants.ScriptOutputSuspended, out suspensionInfo);
+
 			return new OrchestrationScriptResult
 			{
 				ErrorMessages = result.ErrorMessages,
 				HadError = result.HadError || result.ErrorMessages.Any(),
+				IsSuspended = isSuspended,
+				SuspensionInfo = suspensionInfo,
 			};
 		}
 

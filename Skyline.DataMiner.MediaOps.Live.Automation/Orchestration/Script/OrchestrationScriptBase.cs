@@ -59,6 +59,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 		private IEngine _engine;
 
+		// Set when the phases ended on a long wait that continues in a scheduled resume.
+		private DateTimeOffset? _suspendedUntil;
+
 		internal OrchestrationScriptBase()
 		{
 		}
@@ -170,7 +173,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		// A failed phase is an expected outcome with a reason for the operator, not a defect to debug.
 		private static string DescribeError(Exception e)
 		{
-			return e is OrchestrationPhaseFailedException || e is OrchestrationNodeFailedException || e is OrchestrationConnectionFailedException || e is ScriptTimeoutException
+			return e is OrchestrationPhaseFailedException || e is OrchestrationConnectionFailedException || e is ScriptTimeoutException
 				? e.Message
 				: e.ToString();
 		}
@@ -199,22 +202,24 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		}
 
 		/// <summary>
-		/// Runs the orchestration script of a node. Long phase waits are scheduled so the global script can continue with other nodes.
+		/// Runs the orchestration script of a node. Only has effect in the global script of an event.
+		/// The outcome of the node does not stop the global script: it continues when the node failed, was skipped or still waits on a phase.
+		/// Use <see cref="TryOrchestrateNode"/> to act on the outcome.
 		/// </summary>
 		/// <param name="nodeConfig">The node to orchestrate.</param>
-		/// <exception cref="OrchestrationNodeFailedException">The orchestration of the node failed.</exception>
 		public void OrchestrateNode(NodeConfiguration nodeConfig)
 		{
 			NodeOrchestrationResult result = TryOrchestrateNode(nodeConfig);
-			if (!result.IsSuccess)
+			if (result.IsFailed)
 			{
-				throw new OrchestrationNodeFailedException(nodeConfig.NodeId, DescribeNode(nodeConfig), result.FailureReason);
+				_engine?.GenerateInformation($"The orchestration of node {DescribeNode(nodeConfig)} failed: {result.Message}");
 			}
 		}
 
 		/// <summary>
-		/// Runs the orchestration script of a node without throwing when an immediate failure is reported.
-		/// Only has effect in the global script of an event.
+		/// Runs the orchestration script of a node and reports its outcome. Only has effect in the global script of an event.
+		/// A long phase wait of the node is scheduled, so the global script can continue with other nodes;
+		/// the node is then reported as <see cref="NodeOrchestrationState.Suspended"/>, not as done.
 		/// </summary>
 		/// <param name="nodeConfig">The node to orchestrate.</param>
 		/// <returns>The outcome of the orchestration of the node.</returns>
@@ -243,16 +248,21 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				nodeConfig.OrchestrationScriptArguments.Union(addedInputParams).ToList(),
 				nodeConfig.Profile);
 
-			if (!result.HadError)
+			string message = String.Join("\n", result.ErrorMessages ?? Enumerable.Empty<string>());
+
+			if (result.HadError)
 			{
-				// A global script continues after the node, so a node that another execution still orchestrates is not done.
-				return result.IsSkipped
-					? NodeOrchestrationResult.Failed(nodeConfig.NodeId, String.Join("\n", result.ErrorMessages ?? Enumerable.Empty<string>()))
-					: NodeOrchestrationResult.Succeeded(nodeConfig.NodeId);
+				return NodeOrchestrationResult.Failed(nodeConfig.NodeId, String.IsNullOrWhiteSpace(message) ? "The orchestration script of the node failed." : message);
 			}
 
-			string reason = String.Join("\n", result.ErrorMessages ?? Enumerable.Empty<string>());
-			return NodeOrchestrationResult.Failed(nodeConfig.NodeId, String.IsNullOrWhiteSpace(reason) ? "The orchestration script of the node failed." : reason);
+			if (result.IsSkipped)
+			{
+				return NodeOrchestrationResult.Skipped(nodeConfig.NodeId, message);
+			}
+
+			return result.IsSuspended
+				? NodeOrchestrationResult.Suspended(nodeConfig.NodeId, result.SuspensionInfo)
+				: NodeOrchestrationResult.Completed(nodeConfig.NodeId);
 		}
 
 		private static string DescribeNode(NodeConfiguration nodeConfig)
@@ -353,6 +363,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			{
 				throw new OrchestrationPhaseFailedException(result.FailureMessage);
 			}
+
+			_suspendedUntil = result.IsSuspended ? result.ResumeTime : null;
 
 			return true;
 		}
@@ -564,10 +576,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				case OrchestrationScriptAction.PerformOrchestration:
 				case OrchestrationScriptAction.PerformOrchestrationAskMissingValues:
 					{
+						_suspendedUntil = null;
 						PerformOrchestrationFromEntryPoint(metaData, orchestrationScriptAction == OrchestrationScriptAction.PerformOrchestrationAskMissingValues);
 
-						// Currently there is no valuable output to provide for this flow.
-						return new Dictionary<string, string>();
+						// The caller must be able to tell a script that is done from one that continues in a scheduled resume.
+						return _suspendedUntil.HasValue
+							? new Dictionary<string, string> { { OrchestrationScriptConstants.ScriptOutputSuspended, $"The orchestration waits on a phase and resumes at {_suspendedUntil.Value.UtcDateTime:u}." } }
+							: new Dictionary<string, string>();
 					}
 
 				default:
