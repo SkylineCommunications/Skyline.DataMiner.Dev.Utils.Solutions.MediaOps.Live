@@ -266,10 +266,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			CollectionAssert.AreEqual(new[] { "configure" }, encoder.Phases.Select(x => x.Key).ToList(), "Expected the encoder not to store a status for the phase of the transport.");
 		}
 
+		// Like a node script, the run ends on a long wait instead of holding the thread until the timeout.
 		private void RunNode(MediaOpsLiveApi api, string nodeId, IReadOnlyCollection<OrchestrationPhase> phases)
 		{
 			var store = new NodePhasesStatusStore(api.Orchestration.NodePhases, _jobInfoId, _eventId, nodeId, phases, _clock.Now);
-			new PhaseRunner(phases, new OrchestrationPhaseContext(null), store, _clock.Advance, _clock.Now, eventNodes: CreateStoredEventNodes(api, nodeId)).Run();
+			new PhaseRunner(phases, new OrchestrationPhaseContext(null), store, _clock.Advance, _clock.Now, canSuspend: true, eventNodes: CreateStoredEventNodes(api, nodeId)).Run();
 		}
 
 		private StoredEventNodes CreateStoredEventNodes(MediaOpsLiveApi api, string currentNodeId)

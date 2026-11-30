@@ -107,6 +107,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				return false;
 			}
 
+			ExecutionPhase pollingWithoutStatus = _phases
+				.OfType<ExecutionPhase>()
+				.FirstOrDefault(x => x.StatusMethod == null && (x.PollingInterval.HasValue || x.TimeoutDuration.HasValue));
+
+			if (pollingWithoutStatus != null)
+			{
+				failure = $"Phase '{pollingWithoutStatus.Key}' defines a polling interval or timeout, but has no status method to poll.";
+				return false;
+			}
+
 			foreach (ExecutionPhase phase in _phases.OfType<ExecutionPhase>())
 			{
 				if (!_statuses.ContainsKey(phase.Key))
@@ -202,11 +212,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 				if (status.State == PhaseState.InProgress)
 				{
-					if (index + 1 < _phases.Count
-						&& _phases[index + 1] is WaitPhase wait
-						&& wait.Node == null
-						&& String.Equals(wait.PhaseKey, phase.Key, StringComparison.Ordinal))
+					// A wait that is defined later for this phase does the polling, with its own interval and timeout.
+					if (IsWaitedForLater(phase, index))
 					{
+						Record(phase.Key, status);
 						return null;
 					}
 
@@ -214,9 +223,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 						WaitTarget.ForCurrentNode(phase),
 						index,
 						waitStarted,
-						WaitPhase.DefaultPollingInterval,
-						WaitPhase.DefaultTimeout,
-						phase.Key);
+						phase.PollingInterval ?? WaitPhase.DefaultPollingInterval,
+						phase.TimeoutDuration ?? WaitPhase.DefaultTimeout,
+						phase.Key,
+						status);
 				}
 
 				if (status.State == PhaseState.Failed)
@@ -242,14 +252,19 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			return status.State == PhaseState.Failed ? PhaseRunResult.Failure(FormatFailure($"phase '{phase.Key}'", status)) : null;
 		}
 
-		private PhaseRunResult RunWait(WaitTarget target, int index, DateTimeOffset? waitStarted, TimeSpan pollingInterval, TimeSpan timeout, string waitingPhaseKey)
+		/// <param name="polled">The status that was retrieved just before the wait, so the wait does not start with a second poll.</param>
+		private PhaseRunResult RunWait(WaitTarget target, int index, DateTimeOffset? waitStarted, TimeSpan pollingInterval, TimeSpan timeout, string waitingPhaseKey, PhaseStatus polled = null)
 		{
 			DateTimeOffset started = waitStarted ?? _now();
 			bool reported = false;
+			bool pollsItself = target.Phase != null && String.Equals(target.Phase.Key, waitingPhaseKey, StringComparison.Ordinal);
 
 			while (true)
 			{
-				if (!TryPoll(target, out PhaseStatus status, out string pollFailure))
+				PhaseStatus status = polled;
+				polled = null;
+
+				if (status == null && !TryPoll(target, out status, out string pollFailure))
 				{
 					// A phase of another node is never written here; its failure is reported on the phase after the wait.
 					Record(target.Phase?.Key ?? waitingPhaseKey, PhaseStatus.Failed(pollFailure));
@@ -290,11 +305,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 					return PhaseRunResult.Failure(timeoutMessage);
 				}
 
-				Record(
-					waitingPhaseKey,
-					target.Phase == null
-						? PhaseStatus.NotStarted($"Waiting on {target.Description}.")
-						: PhaseStatus.InProgress($"Waiting on {target.Description}."));
+				// The phase after the wait did not start yet. A phase that is polled itself keeps the status it reported.
+				if (!pollsItself)
+				{
+					Record(waitingPhaseKey, PhaseStatus.NotStarted($"Waiting on {target.Description}."));
+				}
 
 				TimeSpan remaining = timeout - elapsed;
 				TimeSpan untilNextPoll = remaining < pollingInterval ? remaining : pollingInterval;
@@ -421,6 +436,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			{
 				// Best effort: the script timeout must still end the script.
 			}
+		}
+
+		private bool IsWaitedForLater(ExecutionPhase phase, int index)
+		{
+			return _waitTargets.Any(x => x.Key > index && x.Value.Phase == phase);
 		}
 
 		private ExecutionPhase FindEarlierPhase(string key, int beforeIndex)

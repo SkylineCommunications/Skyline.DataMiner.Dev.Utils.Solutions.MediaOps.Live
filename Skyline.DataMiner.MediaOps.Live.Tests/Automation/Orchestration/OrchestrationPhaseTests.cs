@@ -69,6 +69,97 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
+		public void OrchestrationPhases_InProgressStatus_IsPolledWithTheIntervalAndTimeoutOfThePhase()
+		{
+			var sleeps = new List<TimeSpan>();
+			var clock = new FakeClock();
+			string messageWhilePolling = null;
+			PhaseRunner runner = null;
+			runner = new PhaseRunner(
+				new OrchestrationPhase[]
+				{
+					Phase.Execute("spin-up", _ => PhaseStatus.Completed())
+						.WithStatus(_ => PhaseStatus.InProgress("Provisioning."))
+						.PollEvery(TimeSpan.FromSeconds(2))
+						.Timeout(TimeSpan.FromSeconds(6)),
+				},
+				CreateContext(),
+				sleep: duration =>
+				{
+					messageWhilePolling = runner.Statuses["spin-up"].Message;
+					sleeps.Add(duration);
+					clock.Advance(duration);
+				},
+				now: clock.Now);
+
+			var result = runner.Run();
+
+			Assert.AreEqual("Phase 'spin-up' did not complete within '6 seconds'.", result.FailureMessage);
+			CollectionAssert.AreEqual(Enumerable.Repeat(TimeSpan.FromSeconds(2), 3).ToList(), sleeps);
+			Assert.AreEqual("Provisioning.", messageWhilePolling, "Expected the phase to keep the status it reported while it is polled.");
+		}
+
+		[TestMethod]
+		public void OrchestrationPhases_InProgressStatusWithALaterWait_LeavesThePollingToThatWait()
+		{
+			int polls = 0;
+			var sleeps = new List<TimeSpan>();
+			int sleepsBeforeTheNextPhase = -1;
+			var clock = new FakeClock();
+			var runner = new PhaseRunner(
+				new OrchestrationPhase[]
+				{
+					Phase.Execute("spin-up", _ => PhaseStatus.Completed())
+						.WithStatus(_ => ++polls < 3 ? PhaseStatus.InProgress() : PhaseStatus.Completed()),
+					Phase.Execute("prepare", _ => { sleepsBeforeTheNextPhase = sleeps.Count; return PhaseStatus.Completed(); }),
+					Phase.WaitFor("spin-up").PollEvery(TimeSpan.FromSeconds(5)),
+					Phase.Execute("configure", _ => PhaseStatus.Completed()),
+				},
+				CreateContext(),
+				sleep: duration => { sleeps.Add(duration); clock.Advance(duration); },
+				now: clock.Now);
+
+			Assert.IsTrue(runner.Run().IsSuccess);
+			Assert.AreEqual(0, sleepsBeforeTheNextPhase);
+			CollectionAssert.AreEqual(new[] { TimeSpan.FromSeconds(5) }, sleeps);
+		}
+
+		[TestMethod]
+		public void OrchestrationPhases_PollingWithoutStatusMethod_IsRejectedBeforeAnythingIsExecuted()
+		{
+			bool executed = false;
+			var runner = CreateRunner(
+				Phase.Execute("spin-up", _ => { executed = true; return PhaseStatus.Completed(); }).PollEvery(TimeSpan.FromSeconds(5)));
+
+			StringAssert.Contains(runner.Run().FailureMessage, "has no status method to poll");
+			Assert.IsFalse(executed);
+		}
+
+		[TestMethod]
+		public void OrchestrationPhases_Wait_KeepsThePhaseAfterTheWaitNotStarted()
+		{
+			int polls = 0;
+			PhaseStatus configureWhileWaiting = null;
+			var clock = new FakeClock();
+			PhaseRunner runner = null;
+			runner = new PhaseRunner(
+				new OrchestrationPhase[]
+				{
+					Phase.Execute("spin-up", _ => PhaseStatus.Completed())
+						.WithStatus(_ => ++polls < 3 ? PhaseStatus.InProgress() : PhaseStatus.Completed()),
+					Phase.WaitFor("spin-up").PollEvery(TimeSpan.FromSeconds(5)),
+					Phase.Execute("configure", _ => PhaseStatus.Completed()),
+				},
+				CreateContext(),
+				sleep: duration => { configureWhileWaiting = runner.Statuses["configure"]; clock.Advance(duration); },
+				now: clock.Now);
+
+			Assert.IsTrue(runner.Run().IsSuccess);
+			Assert.AreEqual(PhaseState.NotStarted, configureWhileWaiting.State);
+			Assert.AreEqual("Waiting on phase 'spin-up'.", configureWhileWaiting.Message);
+		}
+
+		[TestMethod]
 		public void OrchestrationPhases_ScriptWithPhases_RunsPhasesInsteadOfOrchestrate()
 		{
 			var script = new PhasedScript();

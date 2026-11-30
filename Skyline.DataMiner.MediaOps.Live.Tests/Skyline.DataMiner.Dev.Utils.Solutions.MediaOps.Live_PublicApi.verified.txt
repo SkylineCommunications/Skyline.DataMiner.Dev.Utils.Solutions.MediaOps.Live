@@ -1682,10 +1682,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions.OrchestrationEventPhasesSubscription SubscribeOnEventPhases() { }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions.OrchestrationEventPhasesSubscription SubscribeOnEventPhases(System.Guid eventId) { }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions.RepositorySubscription<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationEvent> SubscribeOnEvents() { }
-        [System.ObsoleteAttribute("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(IMediaOpsPlanHelper).")]
+        [System.Obsolete("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(IMediaOpsPlanHelper).")]
         public void SyncCurrentSlidingWindow() { }
         public void SyncCurrentSlidingWindow(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
-        [System.ObsoleteAttribute("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(DateTimeOffset, IMediaOpsPlanHelper).")]
+        [System.Obsolete("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(DateTimeOffset, IMediaOps" +
+            "PlanHelper).")]
         public void SyncCurrentSlidingWindow(System.DateTimeOffset baseTime) { }
         public void SyncCurrentSlidingWindow(System.DateTimeOffset baseTime, Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
     }

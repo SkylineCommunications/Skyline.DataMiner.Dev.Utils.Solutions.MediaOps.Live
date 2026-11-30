@@ -277,13 +277,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
     public sealed class ExecutionPhase : Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.OrchestrationPhase
     {
         public string Key { get; }
+        public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.ExecutionPhase PollEvery(System.TimeSpan interval) { }
+        public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.ExecutionPhase Timeout(System.TimeSpan timeout) { }
         public override string ToString() { }
         public Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.ExecutionPhase WithStatus(System.Func<Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.OrchestrationPhaseContext, Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.PhaseStatus> status) { }
     }
     public interface IOrchestrationValues
     {
-        System.Collections.Generic.IReadOnlyCollection<string> GetKeys();
         string Get(string key);
+        System.Collections.Generic.IReadOnlyCollection<string> GetKeys();
         bool TryGet(string key, out string value);
     }
     public interface IOrchestrationWritableValues : Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.IOrchestrationValues

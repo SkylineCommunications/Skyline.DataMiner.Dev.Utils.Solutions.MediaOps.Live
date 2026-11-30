@@ -215,7 +215,7 @@
 		public bool IsReceiving => true;
 
 		/// <inheritdoc/>
-		public ServerDetails ServerDetails => throw new NotImplementedException();
+		public ServerDetails ServerDetails => new ServerDetails { AgentID = Dms.Agents.Keys.OrderBy(x => x).FirstOrDefault() };
 
 #pragma warning disable CS0067 // The event is never used
 		/// <inheritdoc/>
