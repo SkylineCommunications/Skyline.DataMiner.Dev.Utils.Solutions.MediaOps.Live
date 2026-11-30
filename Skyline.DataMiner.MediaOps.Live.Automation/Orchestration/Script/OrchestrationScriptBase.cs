@@ -460,7 +460,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				return Enumerable.Empty<NodeConfiguration>();
 			}
 
-			return api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(jobInfo.JobReference).OrchestrationEvents
+			OrchestrationJobConfiguration jobConfiguration = api.Orchestration.GetOrchestrationJobConfiguration(jobInfo.JobReference);
+			if (jobConfiguration == null)
+			{
+				return Enumerable.Empty<NodeConfiguration>();
+			}
+
+			return jobConfiguration.OrchestrationEvents
 				.SelectMany(x => x.Configuration?.NodeConfigurations ?? Enumerable.Empty<NodeConfiguration>());
 		}
 
