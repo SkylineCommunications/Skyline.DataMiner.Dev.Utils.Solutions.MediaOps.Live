@@ -33,7 +33,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 		}
 
 		/// <summary>
-		/// Creates a task on the local agent, so the resumed execution runs where the concurrency guard of the node lives.
+		/// Creates a task on the agent of the connection.
 		/// </summary>
 		/// <returns>The ID of the created task.</returns>
 		internal ScheduledTaskId ScheduleResume(Guid eventId, DateTimeOffset resumeTime)

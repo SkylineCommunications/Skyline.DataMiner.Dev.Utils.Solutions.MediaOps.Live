@@ -2,12 +2,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 {
 	using System;
 	using System.Collections.Generic;
+	using System.Linq;
 	using System.Threading;
 
 	using Moq;
 	using Newtonsoft.Json;
 
 	using Skyline.DataMiner.Automation;
+	using Skyline.DataMiner.Net;
 	using Skyline.DataMiner.Net.Automation;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
@@ -20,6 +22,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting.Simulation;
 
 	using OrchestrationScriptInput = Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Objects.OrchestrationScriptInput;
 
@@ -28,7 +31,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	{
 		private readonly Guid _jobInfoId = Guid.NewGuid();
 		private readonly Guid _eventId = Guid.NewGuid();
-		private readonly IEngine _engine = new Mock<IEngine>().Object;
+		private readonly IEngine _engine = CreateEngine(new SimulatedDms().CreateConnection());
 
 		[TestMethod]
 		public void PhaseExecutionGuard_SecondExecutionForTheSameNode_IsRefusedUntilTheFirstReleases()
@@ -66,6 +69,72 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, lockId, TimeSpan.FromMilliseconds(50), out var guard));
 			guard.Dispose();
+		}
+
+		[TestMethod]
+		public void PhaseExecutionGuard_OwnerWhoseLeaseEnded_DoesNotReleaseTheLockOfTheNextOwner()
+		{
+			var locks = new PhaseExecutionGuard.InMemoryPhaseLocks();
+			string lockId = PhaseExecutionGuard.GetName(_jobInfoId, _eventId, "node-a");
+
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, lockId, TimeSpan.FromMilliseconds(50), out var expired, releaseMargin: TimeSpan.Zero));
+			Thread.Sleep(100);
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, lockId, TimeSpan.FromMinutes(1), out var next));
+
+			expired.Dispose();
+
+			Assert.IsFalse(PhaseExecutionGuard.TryAcquire(locks, lockId, TimeSpan.FromMinutes(1), out _), "Expected the next owner to keep its lock.");
+			next.Dispose();
+		}
+
+		[TestMethod]
+		public void PhaseExecutionGuard_LeaseEnded_LeavesTheLockToExpireInsteadOfReleasingIt()
+		{
+			var locks = new FakeLocks();
+			var log = new List<string>();
+
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, "lock", TimeSpan.FromMilliseconds(50), out var expired, releaseMargin: TimeSpan.Zero, log: log.Add));
+			Thread.Sleep(100);
+			expired.Dispose();
+
+			Assert.AreEqual(0, locks.Unlocks);
+			StringAssert.Contains(log.Single(), "its lease ended");
+
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, "lock", TimeSpan.FromMinutes(1), out var inTime, log: log.Add));
+			inTime.Dispose();
+
+			Assert.AreEqual(1, locks.Unlocks);
+		}
+
+		[TestMethod]
+		public void PhaseExecutionGuard_ReleaseThatFails_DoesNotHideTheExceptionOfThePhases()
+		{
+			var locks = new FakeLocks { UnlockError = new TimeoutException("Lock Manager did not respond.") };
+			var log = new List<string>();
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(locks, "lock", TimeSpan.FromMinutes(1), out var guard, log: log.Add));
+
+			var exception = Assert.ThrowsExactly<InvalidOperationException>(() =>
+			{
+				using (guard)
+				{
+					throw new InvalidOperationException("Phase failed.");
+				}
+			});
+
+			Assert.AreEqual("Phase failed.", exception.Message);
+			StringAssert.Contains(log.Single(), "Lock Manager did not respond.");
+		}
+
+		[TestMethod]
+		public void PhaseExecutionGuard_SystemThatIsNotSimulated_FailsWhenTheLockManagerCannotBeReached()
+		{
+			foreach (IConnection connection in new[] { null, new Mock<IConnection>().Object })
+			{
+				var exception = Assert.ThrowsExactly<InvalidOperationException>(
+					() => PhaseExecutionGuard.TryAcquire(CreateEngine(connection), _jobInfoId, _eventId, "node-a", out _));
+
+				StringAssert.Contains(exception.Message, PhaseExecutionGuard.LockManagerElementName);
+			}
 		}
 
 		[TestMethod]
@@ -163,6 +232,37 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		{
 			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(_engine, jobInfoId, eventId, nodeId, out var guard));
 			return guard;
+		}
+
+		private static IEngine CreateEngine(IConnection connection)
+		{
+			var engine = new Mock<IEngine>();
+			engine.Setup(e => e.GetUserConnection()).Returns(connection);
+
+			return engine.Object;
+		}
+
+		private sealed class FakeLocks : PhaseExecutionGuard.IPhaseLocks
+		{
+			public Exception UnlockError { get; set; }
+
+			public int Unlocks { get; private set; }
+
+			public bool TryLock(string lockId, string owner, TimeSpan lease) => true;
+
+			public void Unlock(string lockId, string owner)
+			{
+				if (UnlockError != null)
+				{
+					throw UnlockError;
+				}
+
+				Unlocks++;
+			}
+
+			public void Dispose()
+			{
+			}
 		}
 
 		private sealed class PhasedScript : OrchestrationScript

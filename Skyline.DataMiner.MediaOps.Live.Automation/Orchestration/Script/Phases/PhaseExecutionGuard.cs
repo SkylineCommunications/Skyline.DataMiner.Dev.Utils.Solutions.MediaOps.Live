@@ -14,6 +14,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	using Skyline.DataMiner.ConnectorAPI.SkylineLockManager.ConnectorApi.InterApp.Messages.Locking;
 	using Skyline.DataMiner.ConnectorAPI.SkylineLockManager.ConnectorApi.InterApp.Messages.Unlocking;
 	using Skyline.DataMiner.Net;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 
 	/// <summary>
 	/// Ensures the phases of a node are executed by only one execution at a time per job and event, across the whole DataMiner System.
@@ -30,25 +31,29 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		// The lease outlives the script timeout, so it never expires while the owning execution can still be running.
 		internal static readonly TimeSpan LeaseMargin = TimeSpan.FromMinutes(1);
 
-		private static readonly string[] DataMinerProcessNames = { "DataMiner", "SLAutomation", "SLScripting" };
-		private static readonly Lazy<bool> IsRunningOnDataMinerAgent = new Lazy<bool>(() =>
-		{
-			string currentProcessName = Process.GetCurrentProcess().ProcessName;
-			return DataMinerProcessNames.Any(x => currentProcessName.StartsWith(x, StringComparison.OrdinalIgnoreCase));
-		});
+		// This close to the end of the lease, the lock is left to expire: by the time a release arrives, another execution could own it.
+		internal static readonly TimeSpan ReleaseMargin = TimeSpan.FromSeconds(5);
 
 		private readonly IPhaseLocks _locks;
 		private readonly string _lockId;
+		private readonly string _owner;
+		private readonly TimeSpan _releasableFor;
+		private readonly Stopwatch _held;
+		private readonly Action<string> _log;
 		private bool _disposed;
 
-		private PhaseExecutionGuard(IPhaseLocks locks, string lockId)
+		private PhaseExecutionGuard(IPhaseLocks locks, string lockId, string owner, TimeSpan releasableFor, Stopwatch held, Action<string> log)
 		{
 			_locks = locks;
 			_lockId = lockId;
+			_owner = owner;
+			_releasableFor = releasableFor;
+			_held = held;
+			_log = log;
 		}
 
 		/// <summary>
-		/// Locks used outside of a DataMiner Agent (e.g. unit tests), where the Lock Manager element cannot be reached.
+		/// Locks used for a simulated DataMiner System (unit tests), which has no Lock Manager element.
 		/// </summary>
 		internal static InMemoryPhaseLocks InMemoryLocks { get; } = new InMemoryPhaseLocks();
 
@@ -56,6 +61,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// Tries to take ownership of the phases of the node, without waiting.
 		/// </summary>
 		/// <returns><see langword="false"/> when another execution currently owns them.</returns>
+		/// <exception cref="InvalidOperationException">The Lock Manager element could not be reached.</exception>
 		internal static bool TryAcquire(IEngine engine, Guid jobInfoId, Guid eventId, string nodeId, out PhaseExecutionGuard guard)
 		{
 			if (engine == null)
@@ -68,22 +74,34 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				throw new ArgumentException($"'{nameof(nodeId)}' cannot be null or empty.", nameof(nodeId));
 			}
 
-			IPhaseLocks locks = IsRunningOnDataMinerAgent.Value
-				? new LockManagerPhaseLocks(engine.GetUserConnection())
-				: (IPhaseLocks)InMemoryLocks;
+			// Only a simulated system gets process-wide locks. Anything else must reach the Lock Manager: without it, nodes are not protected across agents.
+			IConnection connection = engine.GetUserConnection();
+			IPhaseLocks locks = connection is ISimulatedConnection
+				? InMemoryLocks
+				: (IPhaseLocks)new LockManagerPhaseLocks(connection);
 
 			TimeSpan lease = (engine.Timeout > TimeSpan.Zero ? engine.Timeout : TimeSpan.Zero) + LeaseMargin;
 
-			return TryAcquire(locks, GetName(jobInfoId, eventId, nodeId), lease, out guard);
+			return TryAcquire(locks, GetName(jobInfoId, eventId, nodeId), lease, out guard, ReleaseMargin, engine.GenerateInformation);
 		}
 
-		internal static bool TryAcquire(IPhaseLocks locks, string lockId, TimeSpan lease, out PhaseExecutionGuard guard)
+		/// <param name="locks">The locks to take the lock on. Disposed with the guard, or immediately when the lock is not granted.</param>
+		/// <param name="lockId">The ID of the lock.</param>
+		/// <param name="lease">The time after which the lock is released automatically.</param>
+		/// <param name="guard">The guard that releases the lock, or <see langword="null"/> when the lock was not granted.</param>
+		/// <param name="releaseMargin">How long before the end of the lease the guard stops releasing the lock itself.</param>
+		/// <param name="log">Receives the problems that occur while releasing the lock.</param>
+		internal static bool TryAcquire(IPhaseLocks locks, string lockId, TimeSpan lease, out PhaseExecutionGuard guard, TimeSpan? releaseMargin = null, Action<string> log = null)
 		{
+			string owner = Guid.NewGuid().ToString("N");
+
+			// Started before the request, so the lease never ends later for the guard than it does for the locks.
+			Stopwatch held = Stopwatch.StartNew();
 			bool acquired;
 
 			try
 			{
-				acquired = locks.TryLock(lockId, lease);
+				acquired = locks.TryLock(lockId, owner, lease);
 			}
 			catch
 			{
@@ -98,12 +116,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				return false;
 			}
 
-			guard = new PhaseExecutionGuard(locks, lockId);
+			guard = new PhaseExecutionGuard(locks, lockId, owner, lease - (releaseMargin ?? ReleaseMargin), held, log);
 			return true;
 		}
 
 		/// <summary>
-		/// Releases ownership. Can be called from any thread.
+		/// Releases ownership. Can be called from any thread, and never throws: an exception would hide the one of the phases.
 		/// </summary>
 		public void Dispose()
 		{
@@ -116,11 +134,29 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 			try
 			{
-				_locks.Unlock(_lockId);
+				if (_held.Elapsed < _releasableFor)
+				{
+					_locks.Unlock(_lockId, _owner);
+				}
+				else
+				{
+					// The lock is not tied to its owner on the Lock Manager, so releasing it now could release the lock of the next execution.
+					Log($"The lock on the orchestration phases ({_lockId}) was not released: its lease ended, so another execution may own it by now.");
+				}
 			}
-			finally
+			catch (Exception e)
+			{
+				// The lease releases the lock.
+				Log($"Unable to release the lock on the orchestration phases ({_lockId}): {e}");
+			}
+
+			try
 			{
 				_locks.Dispose();
+			}
+			catch (Exception e)
+			{
+				Log($"Unable to close the connection with the Lock Manager: {e}");
 			}
 		}
 
@@ -136,11 +172,27 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			}
 		}
 
+		private void Log(string message)
+		{
+			try
+			{
+				_log?.Invoke(message);
+			}
+			catch (Exception)
+			{
+				// Logging is best effort.
+			}
+		}
+
 		internal interface IPhaseLocks : IDisposable
 		{
-			bool TryLock(string lockId, TimeSpan lease);
+			/// <param name="lockId">The ID of the lock.</param>
+			/// <param name="owner">Identifies the execution that takes the lock.</param>
+			/// <param name="lease">The time after which the lock is released automatically.</param>
+			/// <returns><see langword="false"/> when the lock is held by another owner.</returns>
+			bool TryLock(string lockId, string owner, TimeSpan lease);
 
-			void Unlock(string lockId);
+			void Unlock(string lockId, string owner);
 		}
 
 		/// <summary>
@@ -148,13 +200,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// </summary>
 		private sealed class LockManagerPhaseLocks : IPhaseLocks
 		{
+			private static readonly string Unreachable = $"Unable to reach the Lock Manager element '{LockManagerElementName}', which is needed to execute orchestration phases";
+
 			private readonly SkylineLockManagerConnectorApi _api;
 
 			public LockManagerPhaseLocks(IConnection connection)
 			{
 				if (connection == null)
 				{
-					throw new ArgumentNullException(nameof(connection));
+					throw new InvalidOperationException($"{Unreachable}: the script has no connection with DataMiner.");
 				}
 
 				try
@@ -163,27 +217,42 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				}
 				catch (Exception e)
 				{
-					throw new InvalidOperationException($"Unable to connect to the Lock Manager element '{LockManagerElementName}', which is needed to execute orchestration phases.", e);
+					throw new InvalidOperationException($"{Unreachable}: {e.Message}", e);
 				}
 			}
 
-			public bool TryLock(string lockId, TimeSpan lease)
+			public bool TryLock(string lockId, string owner, TimeSpan lease)
 			{
-				// Without a maximum waiting time, the Lock Manager answers immediately whether the lock was granted.
-				ILockObjectsResult result = _api.LockObject(new LockObjectRequest
-				{
-					ObjectId = lockId,
-					ObjectDescription = "MediaOps Live orchestration phases",
-					AutoUnlockTimeSpan = lease,
-				});
+				ILockObjectsResult result;
 
-				return result?.LockInfosPerObjectId != null
-					&& result.LockInfosPerObjectId.TryGetValue(lockId, out ILockInfo lockInfo)
-					&& lockInfo.IsGranted;
+				try
+				{
+					// Without a maximum waiting time, the Lock Manager answers immediately whether the lock was granted.
+					result = _api.LockObject(new LockObjectRequest
+					{
+						ObjectId = lockId,
+						ObjectDescription = "MediaOps Live orchestration phases",
+						ContextInfo = owner,
+						AutoUnlockTimeSpan = lease,
+					});
+				}
+				catch (Exception e)
+				{
+					throw new InvalidOperationException($"{Unreachable}: {e.Message}", e);
+				}
+
+				// A lock that is refused is still answered; no answer must not be mistaken for a node that another execution owns.
+				if (result?.LockInfosPerObjectId == null || !result.LockInfosPerObjectId.TryGetValue(lockId, out ILockInfo lockInfo))
+				{
+					throw new InvalidOperationException($"{Unreachable}: it did not answer the lock request.");
+				}
+
+				return lockInfo.IsGranted;
 			}
 
-			public void Unlock(string lockId)
+			public void Unlock(string lockId, string owner)
 			{
+				// The Lock Manager releases a lock by object ID only; the guard makes sure the lease of this owner did not end yet.
 				_api.UnlockObject(new UnlockObjectRequest { ObjectId = lockId });
 			}
 
@@ -198,28 +267,31 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// </summary>
 		internal sealed class InMemoryPhaseLocks : IPhaseLocks
 		{
-			private readonly Dictionary<string, DateTime> _expiryPerLockId = new Dictionary<string, DateTime>();
+			private readonly Dictionary<string, KeyValuePair<string, DateTime>> _ownerAndExpiryPerLockId = new Dictionary<string, KeyValuePair<string, DateTime>>();
 
-			public bool TryLock(string lockId, TimeSpan lease)
+			public bool TryLock(string lockId, string owner, TimeSpan lease)
 			{
-				lock (_expiryPerLockId)
+				lock (_ownerAndExpiryPerLockId)
 				{
 					DateTime now = DateTime.UtcNow;
-					if (_expiryPerLockId.TryGetValue(lockId, out DateTime expiry) && expiry > now)
+					if (_ownerAndExpiryPerLockId.TryGetValue(lockId, out KeyValuePair<string, DateTime> held) && held.Value > now)
 					{
 						return false;
 					}
 
-					_expiryPerLockId[lockId] = now + lease;
+					_ownerAndExpiryPerLockId[lockId] = new KeyValuePair<string, DateTime>(owner, now + lease);
 					return true;
 				}
 			}
 
-			public void Unlock(string lockId)
+			public void Unlock(string lockId, string owner)
 			{
-				lock (_expiryPerLockId)
+				lock (_ownerAndExpiryPerLockId)
 				{
-					_expiryPerLockId.Remove(lockId);
+					if (_ownerAndExpiryPerLockId.TryGetValue(lockId, out KeyValuePair<string, DateTime> held) && held.Key == owner)
+					{
+						_ownerAndExpiryPerLockId.Remove(lockId);
+					}
 				}
 			}
 
