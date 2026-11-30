@@ -41,15 +41,28 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
-		public void PhaseContext_JobValuesOutsideOfANodeOfAnEvent_AreNotAvailable()
+		public void PhaseContext_NodeValuesOutsideOfANodeOfAnEvent_AreNotAvailable()
 		{
 			var context = new OrchestrationPhaseContext(null);
 
-			Assert.IsNull(context.Node.WritableValues);
+			var writeException = Assert.ThrowsExactly<InvalidOperationException>(() => context.Node.WritableValues.Set("key", "value"));
+			Assert.AreEqual(OrchestrationPhaseContext.NoNodeOfEvent, writeException.Message);
 			var exception = Assert.ThrowsExactly<InvalidOperationException>(() => context.Node.Values.Get("key"));
 			Assert.AreEqual(OrchestrationPhaseContext.NoNodeOfEvent, exception.Message);
 			Assert.ThrowsExactly<InvalidOperationException>(() => context.Node.ForNode("Transport"));
 			Assert.IsNull(context.Node.Id);
+		}
+
+		[TestMethod]
+		public void PhaseContext_NodeValues_CannotBeWrittenThroughTheReadOnlyView()
+		{
+			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
+			var node = CreateContext(api, TransportId).Node;
+
+			node.WritableValues.Set("cloudServiceId", "svc-1");
+
+			Assert.IsNotInstanceOfType<IOrchestrationWritableValues>(node.Values);
+			Assert.AreEqual("svc-1", node.Values.Get("cloudServiceId"));
 		}
 
 		[TestMethod]
@@ -68,7 +81,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			Assert.IsFalse(node.ForNode("Encoder").TryGet("sessionName", out _));
 			Assert.IsNotInstanceOfType<IOrchestrationWritableValues>(node.ForNode("Transport"));
 
-			Assert.IsNull(node.WritableValues);
+			var writeException = Assert.ThrowsExactly<InvalidOperationException>(() => node.WritableValues.Set("key", "value"));
+			Assert.AreEqual(OrchestrationPhaseContext.NoOwnValuesInGlobalScript, writeException.Message);
 			var exception = Assert.ThrowsExactly<InvalidOperationException>(() => node.Values.Get("key"));
 			Assert.AreEqual(OrchestrationPhaseContext.NoOwnValuesInGlobalScript, exception.Message);
 			Assert.ThrowsExactly<InvalidOperationException>(() => node.Values.TryGet("key", out _));

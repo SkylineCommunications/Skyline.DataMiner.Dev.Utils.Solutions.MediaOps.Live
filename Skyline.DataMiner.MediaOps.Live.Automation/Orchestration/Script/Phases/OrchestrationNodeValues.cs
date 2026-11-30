@@ -7,7 +7,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases.Values;
 
 	/// <summary>
-	/// The node context values of the current node, shared by all events of the job.
+	/// The values of the current node, shared by all events of the job.
 	/// A node writes only its own values, and can read the values of the other nodes of the job through <see cref="ForNode"/>.
 	/// The global script of an event has no values of its own, but reads the values of the nodes through <see cref="ForNode"/>.
 	/// </summary>
@@ -43,19 +43,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 		internal static OrchestrationNodeValues Create(NodeContextValueRepository repository, Guid jobInfoId, string nodeId, IEventNodes eventNodes)
 		{
-			var values = new OrchestrationValues(new JobValueBackend(repository, jobInfoId, nodeId));
+			var backend = new JobValueBackend(repository, jobInfoId, nodeId);
+
+			// The read-only view is a wrapper, so it can't be cast to the writable values.
 			return new OrchestrationNodeValues(
-				values,
-				values,
+				new ReadOnlyOrchestrationValues(backend),
+				new OrchestrationValues(backend),
 				ForNodeResolver(repository, jobInfoId, eventNodes));
 		}
 
 		internal static OrchestrationNodeValues Unavailable(string reason)
 		{
-			var values = new ReadOnlyOrchestrationValues(new UnavailableValueBackend(reason));
+			var backend = new UnavailableValueBackend(reason);
+
 			return new OrchestrationNodeValues(
-				values,
-				writableValues: null,
+				new ReadOnlyOrchestrationValues(backend),
+				new OrchestrationValues(backend),
 				_ => throw new InvalidOperationException(reason));
 		}
 
@@ -65,10 +68,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// </summary>
 		internal static OrchestrationNodeValues ReadOnlyForEvent(NodeContextValueRepository repository, Guid jobInfoId, IEventNodes eventNodes, string unavailableReason)
 		{
-			var values = new ReadOnlyOrchestrationValues(new UnavailableValueBackend(unavailableReason));
+			var backend = new UnavailableValueBackend(unavailableReason);
+
 			return new OrchestrationNodeValues(
-				values,
-				writableValues: null,
+				new ReadOnlyOrchestrationValues(backend),
+				new OrchestrationValues(backend),
 				ForNodeResolver(repository, jobInfoId, eventNodes));
 		}
 
@@ -78,7 +82,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			{
 				if (!eventNodes.TryResolveJobNode(node, out EventNode resolved, out string failure))
 				{
-					throw new ArgumentException($"Unable to read the job context values of node '{node}': {failure}.", nameof(node));
+					throw new ArgumentException($"Unable to read the values of node '{node}': {failure}.", nameof(node));
 				}
 
 				return new ReadOnlyOrchestrationValues(new JobValueBackend(repository, jobInfoId, resolved.NodeId));

@@ -29,11 +29,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 		/// <summary>
 		/// Gets the read-only values of this node, kept for the lifetime of the job.
 		/// </summary>
+		/// <remarks>Reading a value throws an <see cref="InvalidOperationException"/> when the script does not run for a node of an event.</remarks>
 		public IOrchestrationValues Values => _values.Values;
 
 		/// <summary>
-		/// Gets the writable values of this node, or <see langword="null"/> when the script does not run for a node of an event.
+		/// Gets the writable values of this node, kept for the lifetime of the job.
 		/// </summary>
+		/// <remarks>Reading or writing a value throws an <see cref="InvalidOperationException"/> when the script does not run for a node of an event.</remarks>
 		public IOrchestrationWritableValues WritableValues => _values.WritableValues;
 
 		/// <summary>
