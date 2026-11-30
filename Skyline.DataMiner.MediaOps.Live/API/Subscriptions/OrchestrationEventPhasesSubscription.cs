@@ -46,16 +46,34 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions
 				return;
 			}
 
-			// The stored phases of a node are read again, since a node can briefly have duplicate instances that are cleaned up on write.
-			List<OrchestrationNodePhasesChange> changes = e.Created.Concat(e.Updated).Concat(e.Deleted)
+			// A created or updated instance holds the current phases of its node, so the node is not read again.
+			List<OrchestrationNodePhasesChange> changes = e.Created.Concat(e.Updated)
+				.GroupBy(x => new { EventId = x.EventReference.ID, x.NodeId })
+				.Select(x => new OrchestrationNodePhasesChange(x.Key.EventId, x.Key.NodeId, NodePhasesRepository.ToEventPhases(NodePhasesRepository.SelectNewest(x)), isRemoved: false))
+				.ToList();
+
+			var deletedNodes = e.Deleted
 				.Select(x => new { EventId = x.EventReference.ID, x.NodeId })
 				.Distinct()
-				.Select(x =>
-				{
-					OrchestrationNodePhases current = _repository.GetNodePhases(x.EventId, x.NodeId);
-					return new OrchestrationNodePhasesChange(x.EventId, x.NodeId, current != null ? NodePhasesRepository.ToEventPhases(current) : null);
-				})
+				.Where(x => !changes.Any(change => change.EventId == x.EventId && change.NodeId == x.NodeId))
 				.ToList();
+
+			if (deletedNodes.Count > 0)
+			{
+				// A deleted instance is the last one of its node, or a duplicate that a concurrent create left behind. One query tells them apart.
+				IReadOnlyCollection<OrchestrationNodePhases> remaining = _repository.GetNodePhasesForEvents(deletedNodes.Select(x => x.EventId));
+
+				foreach (var node in deletedNodes)
+				{
+					OrchestrationNodePhases current = remaining.FirstOrDefault(x => x.EventReference.ID == node.EventId && x.NodeId == node.NodeId);
+
+					changes.Add(new OrchestrationNodePhasesChange(
+						node.EventId,
+						node.NodeId,
+						current != null ? NodePhasesRepository.ToEventPhases(current) : null,
+						isRemoved: current == null));
+				}
+			}
 
 			if (changes.Count > 0)
 			{

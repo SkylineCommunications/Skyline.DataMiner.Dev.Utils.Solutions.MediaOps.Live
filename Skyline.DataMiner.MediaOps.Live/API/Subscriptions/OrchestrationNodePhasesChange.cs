@@ -10,11 +10,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions
 	/// </summary>
 	public sealed class OrchestrationNodePhasesChange
 	{
-		internal OrchestrationNodePhasesChange(Guid eventId, string nodeId, IReadOnlyList<OrchestrationEventPhase> phases)
+		internal OrchestrationNodePhasesChange(Guid eventId, string nodeId, IReadOnlyList<OrchestrationEventPhase> phases, bool isRemoved)
 		{
 			EventId = eventId;
 			NodeId = nodeId;
 			Phases = phases ?? Array.Empty<OrchestrationEventPhase>();
+			IsRemoved = isRemoved;
 		}
 
 		/// <summary>
@@ -34,8 +35,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions
 
 		/// <summary>
 		/// Gets a value indicating whether the phases of the node were removed, for example because the event was deleted.
+		/// A node whose script recorded no phases is not removed.
 		/// </summary>
-		public bool IsRemoved => Phases.Count == 0;
+		public bool IsRemoved { get; }
 
 		/// <inheritdoc/>
 		public override string ToString()

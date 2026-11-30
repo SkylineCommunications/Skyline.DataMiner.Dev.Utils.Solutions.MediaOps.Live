@@ -33,6 +33,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 		}
 
 		/// <summary>
+		/// Gets the stored phases of all nodes of several events at once.
+		/// </summary>
+		internal IReadOnlyCollection<OrchestrationNodePhases> GetNodePhasesForEvents(IEnumerable<Guid> eventIds)
+		{
+			if (eventIds == null)
+			{
+				throw new ArgumentNullException(nameof(eventIds));
+			}
+
+			return FilterQueryExecutor.RetrieveFilteredItems(eventIds.Where(x => x != Guid.Empty).Distinct().ToList(), CreateEventFilter, x => ReadDom(x))
+				.GroupBy(x => new { EventId = x.EventReference.ID, x.NodeId })
+				.Select(SelectNewest)
+				.ToList();
+		}
+
+		/// <summary>
 		/// Gets the nodes of the event that wait for a scheduled resume.
 		/// </summary>
 		internal IReadOnlyCollection<OrchestrationNodePhases> GetPendingResumes(Guid eventId)
@@ -250,7 +266,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.NodePhasesInfo.NodeID).Equal(nodeId));
 		}
 
-		private static OrchestrationNodePhases SelectNewest(IEnumerable<OrchestrationNodePhases> instances)
+		internal static OrchestrationNodePhases SelectNewest(IEnumerable<OrchestrationNodePhases> instances)
 		{
 			return instances
 				.OrderByDescending(x => x.LastModified)

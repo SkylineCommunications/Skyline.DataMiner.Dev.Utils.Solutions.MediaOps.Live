@@ -72,6 +72,43 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests
 		}
 
 		[TestMethod]
+		public void MediaOps_LiveApi_Tests_OrchestrationEventPhases_Subscription_NodeWithoutPhases_IsNotReportedAsRemoved()
+		{
+			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
+			var changes = new List<OrchestrationNodePhasesChange>();
+
+			using var subscription = api.Orchestration.SubscribeOnEventPhases();
+			subscription.Changed += (s, e) => changes.AddRange(e);
+
+			SavePhases(api, Guid.NewGuid(), NodeA);
+
+			Assert.IsFalse(changes.Single().IsRemoved);
+			Assert.IsEmpty(changes.Single().Phases);
+		}
+
+		[TestMethod]
+		public void MediaOps_LiveApi_Tests_OrchestrationEventPhases_Subscription_RemovedDuplicate_ReportsThePhasesThatRemain()
+		{
+			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
+			var repository = api.Orchestration.NodePhases;
+			var eventId = Guid.NewGuid();
+			var duplicate = new OrchestrationNodePhases { JobInfoReference = _jobInfoId, EventReference = eventId, NodeId = NodeA };
+			repository.CreateOrUpdate(duplicate);
+			var kept = new OrchestrationNodePhases { JobInfoReference = _jobInfoId, EventReference = eventId, NodeId = NodeA };
+			kept.Phases.Add(new OrchestrationPhaseStatus { Key = "spin-up", State = PhaseState.Completed, LastUpdated = DateTimeOffset.UtcNow });
+			repository.CreateOrUpdate(kept);
+			var changes = new List<OrchestrationNodePhasesChange>();
+
+			using var subscription = api.Orchestration.SubscribeOnEventPhases();
+			subscription.Changed += (s, e) => changes.AddRange(e);
+
+			repository.Delete(duplicate);
+
+			Assert.IsFalse(changes.Single().IsRemoved);
+			Assert.HasCount(1, changes.Single().Phases);
+		}
+
+		[TestMethod]
 		public void MediaOps_LiveApi_Tests_OrchestrationEventPhases_SubscriptionForOneEvent_IgnoresOtherEvents()
 		{
 			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
