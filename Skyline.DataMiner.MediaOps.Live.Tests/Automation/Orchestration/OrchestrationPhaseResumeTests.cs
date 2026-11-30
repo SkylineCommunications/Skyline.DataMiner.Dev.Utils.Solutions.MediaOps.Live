@@ -10,6 +10,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
@@ -434,10 +435,68 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			StringAssert.Contains(stored.FailureInfo, "Node 'other' failed.");
 		}
 
-		private static void ClearResume(MediaOpsLiveSimulation simulation, Guid eventId)
+		[TestMethod]
+		public void OrchestrationPhaseResume_GlobalResumeThatHandlesANode_DoesNotResumeThatNodeAgain()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEventWithNodeScript(api, out _, globalScript: "Script_Success");
+			SetEventState(api, ev.ID, EventState.Configuring);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(5), OrchestrationNodePhases.GlobalNodeId);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(5));
+			MakeResumeDue(api, ev.ID, OrchestrationNodePhases.GlobalNodeId);
+			MakeResumeDue(api, ev.ID);
+
+			int nodeResumes = 0;
+			simulation.Dms.Scripts.Single(x => x.Name == "Script_Success").OnOrchestrate = metadata =>
+			{
+				if (metadata[OrchestrationScriptInternalInput.OrchestrationLevelMetadataKey] == nameof(OrchestrationLevel.Node))
+				{
+					nodeResumes++;
+					return null;
+				}
+
+				// The resumed global script orchestrates the node, which takes over its own resume.
+				ClearResume(simulation, ev.ID, OrchestrationNodePhases.GlobalNodeId);
+				ClearResume(simulation, ev.ID);
+				return null;
+			};
+
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(0, nodeResumes, "Expected the node not to be resumed after the global script already orchestrated it.");
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+		}
+
+		[TestMethod]
+		public void OrchestrationPhaseResume_GlobalResume_KeepsTheResumeOfANodeThatStillWaits()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEventWithNodeScript(api, out _, globalScript: "Script_Success");
+			SetEventState(api, ev.ID, EventState.Configuring);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(5), OrchestrationNodePhases.GlobalNodeId);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(5));
+			MakeResumeDue(api, ev.ID, OrchestrationNodePhases.GlobalNodeId);
+
+			// The resumed global script continues after the node it already orchestrated, so it does not touch the resume of that node.
+			simulation.Dms.Scripts.Single(x => x.Name == "Script_Success").OnOrchestrate = _ =>
+			{
+				ClearResume(simulation, ev.ID, OrchestrationNodePhases.GlobalNodeId);
+				return null;
+			};
+
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(NodeId, api.Orchestration.NodePhases.GetPendingResumes(ev.ID).Single().NodeId);
+			Assert.HasCount(1, GetResumeTasks(simulation));
+			Assert.AreEqual(EventState.Configuring, GetEvent(api, ev.ID).EventState, "Expected the event to wait for the node that still has to resume.");
+		}
+
+		private static void ClearResume(MediaOpsLiveSimulation simulation, Guid eventId, string nodeId = NodeId)
 		{
 			var repository = simulation.Api.Orchestration.NodePhases;
-			var nodePhases = repository.GetNodePhases(eventId, NodeId);
+			var nodePhases = repository.GetNodePhases(eventId, nodeId);
 
 			new OrchestrationResumeScheduler(simulation.Api.Connection, LocalAgentId).DeleteResumeTask(nodePhases.ResumeSchedulerReference);
 			nodePhases.ResumeSchedulerReference = null;

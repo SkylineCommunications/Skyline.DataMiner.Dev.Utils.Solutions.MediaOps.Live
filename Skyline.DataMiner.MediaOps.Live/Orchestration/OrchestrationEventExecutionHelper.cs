@@ -206,7 +206,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					orchestrationEventConfiguration.Profile,
 					performanceTracker);
 
-				foreach (OrchestrationNodePhases pendingResume in pendingResumes.Values)
+				// A resumed global script continues where it stopped, so it leaves the nodes it orchestrated before alone: they keep their resume.
+				foreach (OrchestrationNodePhases pendingResume in pendingResumes.Values.Where(x => !resume || x.NodeId == OrchestrationNodePhases.GlobalNodeId))
 				{
 					CancelUnhandledResume(pendingResume);
 				}
@@ -361,10 +362,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 
 		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, WriteBuffer<OrchestrationEvent> writeBuffer, PerformanceTracker performanceTracker)
 		{
-			DateTimeOffset dueBefore = DateTimeOffset.UtcNow + ResumeDueMargin;
-			List<OrchestrationNodePhases> dueResumes = _nodePhasesRepository.GetPendingResumes(orchestrationEvent.ID)
-				.Where(x => x.ResumeTime == null || x.ResumeTime <= dueBefore)
-				.ToList();
+			List<OrchestrationNodePhases> dueResumes = GetDueResumes(orchestrationEvent.ID);
 
 			if (!dueResumes.Any())
 			{
@@ -380,6 +378,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				if (globalResume != null && orchestrationEvent.HasGlobalOrchestrationScript)
 				{
 					ExecuteGlobalOrchestrationScriptEvent(orchestrationEvent, performanceTracker, resume: true);
+
+					// The global script can orchestrate nodes that were due as well. Those took over their resume and must not run a second time.
+					dueResumes = GetDueResumes(orchestrationEvent.ID);
 				}
 				else if (globalResume != null)
 				{
@@ -435,6 +436,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			nodePhases.ResumeTime = null;
 			nodePhases.WaitStarted = null;
 			_nodePhasesRepository.CreateOrUpdate(nodePhases);
+		}
+
+		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId)
+		{
+			DateTimeOffset dueBefore = DateTimeOffset.UtcNow + ResumeDueMargin;
+
+			return _nodePhasesRepository.GetPendingResumes(eventId)
+				.Where(x => x.ResumeTime == null || x.ResumeTime <= dueBefore)
+				.ToList();
 		}
 
 		private IReadOnlyDictionary<string, OrchestrationNodePhases> GetPendingResumesByNode(Guid eventId)
