@@ -85,6 +85,23 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				{
 					await ResumeEventsAsync(eventsToResume, performanceTracker);
 				}
+
+				FailMissedResumesOfOtherEvents(orchestrationEvents);
+			}
+		}
+
+		// The sliding window sync only runs every few hours, so every orchestration run also looks for resumes that never ran.
+		private void FailMissedResumesOfOtherEvents(IEnumerable<OrchestrationEventConfiguration> handledEvents)
+		{
+			try
+			{
+				// The events of this run are left out: their due resumes were just run, also the late ones.
+				new OrchestrationCleanup(new OrchestrationEventRepository(_api))
+					.FailMissedResumes(DateTimeOffset.UtcNow, _planHelper, new HashSet<Guid>(handledEvents.Select(x => x.ID)));
+			}
+			catch (Exception)
+			{
+				// Best effort: this must never fail the events of this run. The next run and the sliding window sync try again.
 			}
 		}
 

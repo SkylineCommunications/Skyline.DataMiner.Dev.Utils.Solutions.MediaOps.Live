@@ -46,7 +46,14 @@
 		private void RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
 		{
 			_orchestrationCleanup.CleanupSchedulerTasksBeforeTime(WindowStartTime);
-			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime, planHelper);
+
+			// A missed resume is not kept until it falls before the window: its event would stay in Configuring all that time.
+			if (planHelper != null)
+			{
+				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper);
+			}
+
+			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime);
 		}
 
 		private void CreateOrUpdateAllEventsInWindow()

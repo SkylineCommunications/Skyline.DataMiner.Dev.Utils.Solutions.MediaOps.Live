@@ -76,7 +76,7 @@ public class OrchestrationHelper
 	/// <summary>
 	///     Executes a sync for the current timing window (default 1 hour in the past and 12 hours into the future).
 	///     Next to deleting past orchestration tasks and preparing tasks for upcoming events, it fails the events of which a resume of a waiting node
-	///     was due before the window but never ran, and reports them to MediaOps.PLAN.
+	///     was due more than 5 minutes ago but never ran, and reports them to MediaOps.PLAN.
 	/// </summary>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
 	public void SyncCurrentSlidingWindow(IMediaOpsPlanHelper mediaOpsPlanHelper)
@@ -107,7 +107,7 @@ public class OrchestrationHelper
 	/// <summary>
 	///     Executes a sync for a timing window anchored at the given base time (1 hour in the past and 12 hours into the future from that base time).
 	///     Next to deleting orchestration tasks before the window start and preparing tasks for upcoming events, it fails the events of which a resume
-	///     of a waiting node was due before the window but never ran, and reports them to MediaOps.PLAN.
+	///     of a waiting node was due more than 5 minutes before the base time but never ran, and reports them to MediaOps.PLAN.
 	/// </summary>
 	/// <param name="baseTime">The base time to anchor the sliding window to.</param>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>

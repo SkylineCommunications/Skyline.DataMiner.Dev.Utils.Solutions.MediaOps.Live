@@ -59,6 +59,36 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 				.ToList();
 		}
 
+		/// <summary>
+		/// Clears the resume of the node, unless it is no longer the resume that was observed: another execution then took it over or cleared it.
+		/// The node is read again, so what changed since it was observed is not overwritten.
+		/// </summary>
+		/// <returns><see langword="true"/> when the resume was cleared.</returns>
+		internal bool TryClearResume(OrchestrationNodePhases observed)
+		{
+			if (observed == null)
+			{
+				throw new ArgumentNullException(nameof(observed));
+			}
+
+			OrchestrationNodePhases current = GetNodePhases(observed.EventReference.ID, observed.NodeId);
+
+			if (current?.ResumeSchedulerReference == null
+				|| current.ResumeSchedulerReference != observed.ResumeSchedulerReference
+				|| current.ResumeTime != observed.ResumeTime)
+			{
+				return false;
+			}
+
+			current.ResumeSchedulerReference = null;
+			current.ResumePhaseIndex = null;
+			current.ResumeTime = null;
+			current.WaitStarted = null;
+			CreateOrUpdate(current);
+
+			return true;
+		}
+
 		internal IReadOnlyList<OrchestrationEventPhase> GetEventPhases(Guid eventId)
 		{
 			return GetNodePhasesForEvent(eventId).Values

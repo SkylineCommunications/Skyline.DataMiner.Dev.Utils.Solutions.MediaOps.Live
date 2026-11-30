@@ -367,18 +367,68 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
-		public void OrchestrationPhaseResume_SlidingWindowWithPlanHelper_KeepsAResumeThatIsNotOverdue()
+		public void OrchestrationPhaseResume_SlidingWindowWithPlanHelper_KeepsAResumeThatCanStillStart()
 		{
 			var simulation = new MediaOpsLiveSimulation();
 			var api = simulation.Api;
 			var ev = SaveEventWithNodeScript(api);
 			SetEventState(api, ev.ID, EventState.Configuring);
-			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-30));
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-2));
 
 			api.Orchestration.SyncCurrentSlidingWindow(api.GetMediaOpsPlanHelper());
 
 			Assert.AreEqual(EventState.Configuring, GetEvent(api, ev.ID).EventState);
 			Assert.HasCount(1, GetResumeTasks(simulation));
+		}
+
+		[TestMethod]
+		public void OrchestrationPhaseResume_SlidingWindowWithPlanHelper_FailsAMissedResumeBeforeItLeavesTheWindow()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEventWithNodeScript(api);
+			SetEventState(api, ev.ID, EventState.Configuring);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-10));
+
+			api.Orchestration.SyncCurrentSlidingWindow(api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+			Assert.IsEmpty(api.Orchestration.NodePhases.GetPendingResumes(ev.ID));
+		}
+
+		[TestMethod]
+		public void OrchestrationPhaseResume_ExecutingAnotherEvent_FailsTheEventOfAResumeThatNeverRan()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var missed = SaveEventWithNodeScript(api);
+			SetEventState(api, missed.ID, EventState.Configuring);
+			SuspendNode(simulation, missed, DateTimeOffset.UtcNow.AddMinutes(-10));
+			var other = SaveEventWithNodeScript(api);
+
+			api.Orchestration.ExecuteEventsNow([other.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, other.ID).EventState);
+			var stored = GetEvent(api, missed.ID);
+			Assert.AreEqual(EventState.Failed, stored.EventState);
+			StringAssert.Contains(stored.FailureInfo, "did not run");
+			Assert.IsEmpty(GetResumeTasks(simulation));
+		}
+
+		[TestMethod]
+		public void OrchestrationPhaseResume_LateResumeOfTheExecutedEvent_IsRunInsteadOfFailed()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEventWithNodeScript(api);
+			SetEventState(api, ev.ID, EventState.Configuring);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-10));
+			SimulateNodeScript(simulation, ev, suspends: _ => false);
+
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: true));
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
 		}
 
 		[TestMethod]
