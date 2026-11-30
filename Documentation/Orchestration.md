@@ -177,6 +177,17 @@ api.Orchestration.RetryEvents(new List<Guid> { orchestrationEvent.ID }, api.GetM
 - The retry runs in the calling process and returns when the event is done, or waits for a resume.
 - `RetryEventsAsync` does the same and can be awaited.
 
+To retry without waiting, for example from an API request, use `RetryEventsInBackground`:
+
+```csharp
+api.Orchestration.RetryEventsInBackground(new List<Guid> { orchestrationEvent.ID });
+```
+
+- The events are saved as 'Configuring' right away, and the `ORC-AS-EventRetry` script is launched as a deferred task to run them. Read the events to follow their state.
+- Because the events are 'Configuring' as soon as the call returns, a second retry before they ended throws an `InvalidOperationException`.
+  Two calls for the same event at the very same moment can still both pass this check.
+- When the script can't be launched, the events get their previous state back. When it is launched but never runs, for example because it isn't installed, the events stay 'Configuring'.
+
 ## Orchestration Configurations
 
 ### Add nodes to an event

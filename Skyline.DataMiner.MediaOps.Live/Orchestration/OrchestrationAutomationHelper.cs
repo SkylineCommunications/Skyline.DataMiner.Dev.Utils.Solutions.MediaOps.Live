@@ -186,6 +186,23 @@
 			IConnection connection,
 			List<Guid> eventIds)
 		{
+			LaunchInBackground(connection, Constants.OrchestrationScriptName, eventIds);
+		}
+
+		/// <summary>
+		/// Launches the <see cref="Constants.OrchestrationRetryScriptName"/> script as a fire-and-forget deferred task to retry the events with the given IDs.
+		/// </summary>
+		/// <param name="connection">The connection used to launch the script.</param>
+		/// <param name="eventIds">The IDs of the events to retry.</param>
+		public static void RetryEventsInBackground(
+			IConnection connection,
+			List<Guid> eventIds)
+		{
+			LaunchInBackground(connection, Constants.OrchestrationRetryScriptName, eventIds);
+		}
+
+		private static void LaunchInBackground(IConnection connection, string scriptName, List<Guid> eventIds)
+		{
 			if (connection is null)
 			{
 				throw new ArgumentNullException(nameof(connection));
@@ -201,7 +218,7 @@
 				return;
 			}
 
-			var messageBuilder = new ExecuteScriptMessageBuilder(Constants.OrchestrationScriptName);
+			var messageBuilder = new ExecuteScriptMessageBuilder(scriptName);
 			messageBuilder.SetCheckSets(false);
 			messageBuilder.SetInformationEvent(false);
 			messageBuilder.SetSynchronous(false);

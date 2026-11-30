@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -717,6 +718,117 @@ public class OrchestrationHelper
 		if (notRetryable != null)
 		{
 			throw new InvalidOperationException($"Event '{notRetryable.Name}' ({notRetryable.ID}) is {notRetryable.EventState} and cannot be retried. Only events that already ran can be retried.");
+		}
+	}
+
+	/// <summary>
+	///     Runs events that already ran again in the background, without waiting for the orchestration. The events are saved as <see cref="EventState.Configuring"/>
+	///     right away and the <see cref="Constants.OrchestrationRetryScriptName"/> script is launched as a deferred task to run them, like <see cref="RetryEvents(IEnumerable{Guid}, IMediaOpsPlanHelper, OrchestrationSettings)"/> does.
+	///     Read the events to follow their state; they end as <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.
+	/// </summary>
+	/// <remarks>
+	///     Because the events are <see cref="EventState.Configuring"/> as soon as this method returns, retrying them again before they ended throws.
+	///     DOM has no conditional update, so two calls for the same event at the very same moment can both pass the check.
+	///     An event stays <see cref="EventState.Configuring"/> when the launched script never runs, for example because the script is missing.
+	/// </remarks>
+	/// <param name="orchestrationIds">The IDs of the events to run again.</param>
+	/// <exception cref="InvalidOperationException">An event is not <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.</exception>
+	public void RetryEventsInBackground(IEnumerable<Guid> orchestrationIds)
+	{
+		if (orchestrationIds is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationIds));
+		}
+
+		List<Guid> eventIds = orchestrationIds.ToList();
+		if (!eventIds.Any())
+		{
+			return;
+		}
+
+		// The stored state decides, not the state of an object the caller read earlier.
+		List<OrchestrationEventConfiguration> events = GetEventConfigurationsById(eventIds).ToList();
+		ThrowIfNotRetryable(events.Cast<OrchestrationEvent>().ToList());
+
+		var before = events.ToDictionary(x => x.ID, x => (x.EventState, x.FailureInfo));
+
+		foreach (OrchestrationEventConfiguration orchestrationEvent in events)
+		{
+			orchestrationEvent.InternalSetState(EventState.Configuring);
+			orchestrationEvent.FailureInfo = null;
+		}
+
+		_orchestrationEventRepository.CreateOrUpdate(events);
+
+		try
+		{
+			OrchestrationAutomationHelper.RetryEventsInBackground(_api.Connection, events.Select(x => x.ID).ToList());
+		}
+		catch
+		{
+			// Nothing will run them, so they must be retryable again.
+			foreach (OrchestrationEventConfiguration orchestrationEvent in events)
+			{
+				orchestrationEvent.InternalSetState(before[orchestrationEvent.ID].EventState);
+				orchestrationEvent.FailureInfo = before[orchestrationEvent.ID].FailureInfo;
+			}
+
+			_orchestrationEventRepository.CreateOrUpdate(events);
+			throw;
+		}
+	}
+
+	/// <inheritdoc cref="RetryEventsInBackground(IEnumerable{Guid})"/>
+	/// <param name="orchestrationEvents">The events to run again.</param>
+	public void RetryEventsInBackground(IEnumerable<OrchestrationEvent> orchestrationEvents)
+	{
+		if (orchestrationEvents is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationEvents));
+		}
+
+		RetryEventsInBackground(orchestrationEvents.Select(x => x.ID));
+	}
+
+	/// <summary>
+	///     Runs the retries that <see cref="RetryEventsInBackground(IEnumerable{Guid})"/> handed off. Called by the <see cref="Constants.OrchestrationRetryScriptName"/> script.
+	///     Only events that are still <see cref="EventState.Configuring"/> are run; any other event was already handled and is skipped.
+	/// </summary>
+	/// <param name="orchestrationIds">The IDs of the events that were handed off.</param>
+	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
+	/// <param name="settings">Additional settings can be passed to override default orchestration settings.</param>
+	[EditorBrowsable(EditorBrowsableState.Never)]
+	public void ExecuteBackgroundRetries(IEnumerable<Guid> orchestrationIds, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
+	{
+		if (orchestrationIds is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationIds));
+		}
+
+		if (mediaOpsPlanHelper is null)
+		{
+			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
+		}
+
+		List<Guid> eventIds = orchestrationIds.ToList();
+		if (!eventIds.Any())
+		{
+			return;
+		}
+
+		List<OrchestrationEventConfiguration> handedOff = GetEventConfigurationsById(eventIds)
+			.Where(x => x.EventState == EventState.Configuring)
+			.ToList();
+
+		if (!handedOff.Any())
+		{
+			return;
+		}
+
+		using (PerformanceCollector collector = new(PerformanceLoggerFactory.Create("ORC-ExecuteBackgroundRetries")))
+		using (PerformanceTracker performanceTracker = new(collector))
+		{
+			new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).RetryEventsNow(handedOff, performanceTracker);
 		}
 	}
 

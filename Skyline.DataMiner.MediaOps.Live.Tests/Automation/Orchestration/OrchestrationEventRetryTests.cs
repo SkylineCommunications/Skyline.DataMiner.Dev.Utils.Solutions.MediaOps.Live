@@ -66,6 +66,53 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
+		public void OrchestrationEventRetry_InBackground_HandsTheEventOffAndRejectsASecondRetry()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+			MarkFailed(api, ev.ID, "Phase 'spin-up' failed: Encoder offline.");
+			int runsBefore = CountNodeScriptExecutions(simulation, resume: false);
+
+			api.Orchestration.RetryEventsInBackground([ev.ID]);
+
+			var handedOff = GetEvent(api, ev.ID);
+			Assert.AreEqual(EventState.Configuring, handedOff.EventState);
+			Assert.IsTrue(String.IsNullOrEmpty(handedOff.FailureInfo), handedOff.FailureInfo);
+			Assert.AreEqual(runsBefore, CountNodeScriptExecutions(simulation, resume: false), "Expected the retry not to run in the caller.");
+
+			var launched = simulation.Dms.ExecutedScripts.Single(x => x.ScriptName == Constants.OrchestrationRetryScriptName);
+			Assert.Contains("DEFER:TRUE", launched.Options.Sa);
+			Assert.Contains(
+				option => option.StartsWith($"PARAMETERBYNAME:{Constants.OrchestrationScriptEventIdsParameter}:") && option.Contains(ev.ID.ToString()),
+				launched.Options.Sa);
+
+			var second = Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.RetryEventsInBackground([ev.ID]));
+			StringAssert.Contains(second.Message, "is Configuring and cannot be retried");
+			Assert.HasCount(1, simulation.Dms.ExecutedScripts.Where(x => x.ScriptName == Constants.OrchestrationRetryScriptName));
+		}
+
+		[TestMethod]
+		public void OrchestrationEventRetry_BackgroundRetries_RunTheHandedOffEventAndSkipTheOthers()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var handedOff = SaveEvent(api, out _);
+			var notHandedOff = SaveEvent(api, out _);
+			api.Orchestration.ExecuteEventsNow([handedOff.ID, notHandedOff.ID], api.GetMediaOpsPlanHelper());
+			MarkFailed(api, handedOff.ID, "Encoder offline.");
+			api.Orchestration.RetryEventsInBackground([handedOff.ID]);
+			int runsBefore = CountNodeScriptExecutions(simulation, resume: false);
+
+			api.Orchestration.ExecuteBackgroundRetries([handedOff.ID, notHandedOff.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, handedOff.ID).EventState);
+			Assert.AreEqual(EventState.Completed, GetEvent(api, notHandedOff.ID).EventState);
+			Assert.AreEqual(runsBefore + 1, CountNodeScriptExecutions(simulation, resume: false), "Expected only the handed-off event to run.");
+		}
+
+		[TestMethod]
 		public void OrchestrationEventRetry_KeepsTheFirstActualStartTime()
 		{
 			var simulation = new MediaOpsLiveSimulation();

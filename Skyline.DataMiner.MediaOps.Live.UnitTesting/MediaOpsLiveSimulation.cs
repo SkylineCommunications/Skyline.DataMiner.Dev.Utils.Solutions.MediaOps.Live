@@ -370,6 +370,7 @@
 				});
 
 			Dms.AddScript(Constants.OrchestrationScriptName, new List<string> { Constants.OrchestrationScriptEventIdsParameter });
+			Dms.AddScript(Constants.OrchestrationRetryScriptName, new List<string> { Constants.OrchestrationScriptEventIdsParameter });
 			Dms.AddScript("Script_Success", new List<string>(), new List<string>(), "MediaOps/OrchestrationScripts");
 			Dms.AddScript("Script_Fail", new List<string>(), new List<string>(), "MediaOps/OrchestrationScripts");
 			Dms.AddScript(

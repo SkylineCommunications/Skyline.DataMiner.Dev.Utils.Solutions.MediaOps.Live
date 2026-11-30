@@ -21,6 +21,12 @@
 		public const string OrchestrationScriptName = "ORC-AS-EventOrchestration";
 
 		/// <summary>
+		/// The name of the script that runs the retries that were handed off with <c>RetryEventsInBackground</c>.
+		/// It has the same <see cref="OrchestrationScriptEventIdsParameter"/> parameter as <see cref="OrchestrationScriptName"/>.
+		/// </summary>
+		public const string OrchestrationRetryScriptName = "ORC-AS-EventRetry";
+
+		/// <summary>
 		/// The name of the <see cref="OrchestrationScriptName"/> script parameter that carries the orchestration event IDs to execute, serialized as a JSON array of GUIDs.
 		/// </summary>
 		public const string OrchestrationScriptEventIdsParameter = "Event ID";
