@@ -110,12 +110,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 		/// </summary>
 		internal void RetryEventsNow(IEnumerable<OrchestrationEventConfiguration> orchestrationEvents, PerformanceTracker performanceTracker)
 		{
+			RetryEventsNowAsync(orchestrationEvents, performanceTracker).GetAwaiter().GetResult();
+		}
+
+		/// <inheritdoc cref="RetryEventsNow"/>
+		internal async Task RetryEventsNowAsync(IEnumerable<OrchestrationEventConfiguration> orchestrationEvents, PerformanceTracker performanceTracker)
+		{
 			using (performanceTracker = new PerformanceTracker(performanceTracker))
 			{
 				List<OrchestrationEventConfiguration> events = orchestrationEvents.ToList();
 				if (events.Any())
 				{
-					ExecuteEventsAsync(events, performanceTracker, retry: true).GetAwaiter().GetResult();
+					await ExecuteEventsAsync(events, performanceTracker, retry: true);
 				}
 			}
 		}

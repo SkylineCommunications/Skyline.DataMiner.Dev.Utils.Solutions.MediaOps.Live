@@ -3,6 +3,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using System;
 	using System.Collections.Generic;
 	using System.Linq;
+	using System.Threading.Tasks;
 
 	using Moq;
 	using Newtonsoft.Json;
@@ -46,6 +47,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			Assert.IsTrue(String.IsNullOrEmpty(stored.FailureInfo), stored.FailureInfo);
 			Assert.AreEqual(executedBefore + 1, CountNodeScriptExecutions(simulation, resume: false));
 			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: true));
+		}
+
+		[TestMethod]
+		public async Task OrchestrationEventRetry_Async_RunsTheFailedEventAgainAndCompletes()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+			MarkFailed(api, ev.ID, "Phase 'spin-up' failed: Encoder offline.");
+			int executedBefore = CountNodeScriptExecutions(simulation, resume: false);
+
+			await api.Orchestration.RetryEventsAsync([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(executedBefore + 1, CountNodeScriptExecutions(simulation, resume: false));
 		}
 
 		[TestMethod]

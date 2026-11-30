@@ -639,25 +639,98 @@ public class OrchestrationHelper
 			return;
 		}
 
+		ThrowIfNotRetryable(events);
+
+		using (PerformanceCollector collector = new(PerformanceLoggerFactory.Create("ORC-RetryEvents")))
+		using (PerformanceTracker performanceTracker = new(collector))
+		{
+			new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).RetryEventsNow(GetRetryConfigurations(events), performanceTracker);
+		}
+	}
+
+	/// <summary>
+	///     Runs events that already ran again asynchronously, for example to retry a failed event or to apply an event again.
+	///     The event runs as a whole, but node scripts with phases continue where they stopped: phases whose status reports them as completed are skipped.
+	///     The failure info of the event is cleared and the event ends as <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.
+	/// </summary>
+	/// <param name="orchestrationIds">The IDs of the events to run again.</param>
+	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
+	/// <param name="settings">Additional settings can be passed to override default orchestration settings.</param>
+	/// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+	/// <exception cref="InvalidOperationException">An event is not <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.</exception>
+	public async Task RetryEventsAsync(IEnumerable<Guid> orchestrationIds, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
+	{
+		if (orchestrationIds is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationIds));
+		}
+
+		List<Guid> eventIds = orchestrationIds.ToList();
+		if (!eventIds.Any())
+		{
+			return;
+		}
+
+		await RetryEventsAsync(GetEventConfigurationsById(eventIds).ToList(), mediaOpsPlanHelper, settings);
+	}
+
+	/// <summary>
+	///     Runs events that already ran again asynchronously, for example to retry a failed event or to apply an event again.
+	///     The event runs as a whole, but node scripts with phases continue where they stopped: phases whose status reports them as completed are skipped.
+	///     The failure info of the event is cleared and the event ends as <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.
+	/// </summary>
+	/// <param name="orchestrationEvents">The events to run again.</param>
+	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
+	/// <param name="settings">Additional settings can be passed to override default orchestration settings.</param>
+	/// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+	/// <exception cref="InvalidOperationException">An event is not <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.</exception>
+	public async Task RetryEventsAsync(IEnumerable<OrchestrationEvent> orchestrationEvents, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
+	{
+		if (orchestrationEvents is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationEvents));
+		}
+
+		if (mediaOpsPlanHelper is null)
+		{
+			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
+		}
+
+		List<OrchestrationEvent> events = orchestrationEvents.ToList();
+		if (!events.Any())
+		{
+			return;
+		}
+
+		ThrowIfNotRetryable(events);
+
+		using (PerformanceCollector collector = new(PerformanceLoggerFactory.Create("ORC-RetryEventsAsync")))
+		using (PerformanceTracker performanceTracker = new(collector))
+		{
+			await new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).RetryEventsNowAsync(GetRetryConfigurations(events), performanceTracker);
+		}
+	}
+
+	private static void ThrowIfNotRetryable(List<OrchestrationEvent> events)
+	{
 		OrchestrationEvent notRetryable = events.FirstOrDefault(x => x.EventState != EventState.Completed && x.EventState != EventState.Failed);
 		if (notRetryable != null)
 		{
 			throw new InvalidOperationException($"Event '{notRetryable.Name}' ({notRetryable.ID}) is {notRetryable.EventState} and cannot be retried. Only events that already ran can be retried.");
 		}
+	}
 
-		using (PerformanceCollector collector = new(PerformanceLoggerFactory.Create("ORC-RetryEvents")))
-		using (PerformanceTracker performanceTracker = new(collector))
+	private List<OrchestrationEventConfiguration> GetRetryConfigurations(List<OrchestrationEvent> events)
+	{
+		List<OrchestrationEventConfiguration> configurations = events.OfType<OrchestrationEventConfiguration>().ToList();
+		List<OrchestrationEvent> withoutConfiguration = events.Where(x => !(x is OrchestrationEventConfiguration)).ToList();
+
+		if (withoutConfiguration.Any())
 		{
-			List<OrchestrationEventConfiguration> configurations = events.OfType<OrchestrationEventConfiguration>().ToList();
-			List<OrchestrationEvent> withoutConfiguration = events.Where(x => !(x is OrchestrationEventConfiguration)).ToList();
-
-			if (withoutConfiguration.Any())
-			{
-				configurations.AddRange(GetEventsAsEventConfigurations(withoutConfiguration).Values);
-			}
-
-			new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).RetryEventsNow(configurations, performanceTracker);
+			configurations.AddRange(GetEventsAsEventConfigurations(withoutConfiguration).Values);
 		}
+
+		return configurations;
 	}
 
 	/// <summary>
