@@ -446,13 +446,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 
 		private void CancelResume(OrchestrationNodePhases nodePhases)
 		{
-			new OrchestrationResumeScheduler(_api.Connection).DeleteResumeTask(nodePhases.ResumeSchedulerReference);
-
-			nodePhases.ResumeSchedulerReference = null;
-			nodePhases.ResumePhaseIndex = null;
-			nodePhases.ResumeTime = null;
-			nodePhases.WaitStarted = null;
-			_nodePhasesRepository.CreateOrUpdate(nodePhases);
+			// The node is read again: a resume that another execution took over or cleared in the meantime is left alone, with its task.
+			if (_nodePhasesRepository.TryClearResume(nodePhases))
+			{
+				new OrchestrationResumeScheduler(_api.Connection).DeleteResumeTask(nodePhases.ResumeSchedulerReference);
+			}
 		}
 
 		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId)
@@ -485,14 +483,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 		// A script that takes over a resume replaces or clears it; one that is left unchanged would otherwise stay behind, for example when the script failed to start.
 		private void CancelUnhandledResume(OrchestrationNodePhases before)
 		{
-			OrchestrationNodePhases current = _nodePhasesRepository.GetNodePhases(before.EventReference.ID, before.NodeId);
-
-			if (current?.ResumeSchedulerReference != null
-				&& current.ResumeSchedulerReference == before.ResumeSchedulerReference
-				&& current.ResumeTime == before.ResumeTime)
-			{
-				CancelResume(current);
-			}
+			CancelResume(before);
 		}
 
 		internal void ExecuteConnections(OrchestrationEventConfiguration orchestrationEvent, PerformanceTracker performanceTracker)

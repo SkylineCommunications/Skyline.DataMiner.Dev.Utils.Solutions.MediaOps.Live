@@ -9,6 +9,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Enums;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
 
@@ -176,6 +177,53 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 			Assert.AreEqual("spin-up", api.Orchestration.NodePhases.GetNodePhases(_eventId, NodeId).Phases.Single().Key);
 			Assert.AreEqual("go-live", api.Orchestration.NodePhases.GetNodePhases(otherEventId, NodeId).Phases.Single().Key);
+		}
+
+		[TestMethod]
+		public void OrchestrationPhasePersistence_ResumeClearedByAnotherWriter_IsNotBroughtBackByTheNextStatus()
+		{
+			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
+			var repository = api.Orchestration.NodePhases;
+			var phases = new OrchestrationPhase[] { Phase.Execute("spin-up", _ => PhaseStatus.Completed()) };
+
+			var waiting = repository.GetOrCreateNodePhases(_jobInfoId, _eventId, NodeId);
+			waiting.ResumePhaseIndex = 1;
+			waiting.WaitStarted = _clock.Now();
+			waiting.ResumeTime = _clock.Now().AddMinutes(1);
+			waiting.ResumeSchedulerReference = new ScheduledTaskId(1, 2);
+			repository.CreateOrUpdate(waiting);
+
+			// The store loads the node while it still waits for its resume, which is then cancelled from outside the execution.
+			var store = CreateStore(api, phases);
+			Assert.IsTrue(repository.TryClearResume(repository.GetNodePhases(_eventId, NodeId)));
+
+			store.Record("spin-up", PhaseStatus.Completed(), _clock.Now());
+
+			var stored = repository.GetNodePhases(_eventId, NodeId);
+			Assert.IsNull(stored.ResumeSchedulerReference);
+			Assert.IsNull(stored.ResumeTime);
+			Assert.AreEqual(PhaseState.Completed, stored.Phases.Single().State);
+		}
+
+		[TestMethod]
+		public void OrchestrationPhasePersistence_ResumeTakenOverByTheNode_IsNotClearedForAnObserverOfTheOldResume()
+		{
+			MediaOpsLiveApi api = new MediaOpsLiveApiMock();
+			var repository = api.Orchestration.NodePhases;
+
+			var waiting = repository.GetOrCreateNodePhases(_jobInfoId, _eventId, NodeId);
+			waiting.ResumeTime = _clock.Now().AddMinutes(1);
+			waiting.ResumeSchedulerReference = new ScheduledTaskId(1, 2);
+			repository.CreateOrUpdate(waiting);
+			var observed = repository.GetNodePhases(_eventId, NodeId);
+
+			var takenOver = repository.GetNodePhases(_eventId, NodeId);
+			takenOver.ResumeTime = _clock.Now().AddMinutes(5);
+			takenOver.ResumeSchedulerReference = new ScheduledTaskId(1, 3);
+			repository.CreateOrUpdate(takenOver);
+
+			Assert.IsFalse(repository.TryClearResume(observed));
+			Assert.AreEqual(new ScheduledTaskId(1, 3), repository.GetNodePhases(_eventId, NodeId).ResumeSchedulerReference);
 		}
 
 		private PhaseRunResult Run(MediaOpsLiveApi api, params OrchestrationPhase[] phases)

@@ -12,14 +12,21 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	/// <summary>
 	/// Persists the phase statuses of one node for one event on its <see cref="OrchestrationNodePhases"/> DOM instance.
 	/// </summary>
+	/// <remarks>
+	/// The instance is also written from outside the execution that owns the node, for example when a resume is cancelled or missed.
+	/// Every write therefore reads the instance again and applies only what changed, so those changes are not overwritten with what this execution loaded earlier.
+	/// DOM has no conditional update: a change made between that read and the write is still lost.
+	/// </remarks>
 	internal sealed class NodePhasesStatusStore : IPhaseStatusStore
 	{
 		private readonly NodePhasesRepository _repository;
-		private readonly OrchestrationNodePhases _nodePhases;
+		private readonly Guid _eventId;
+		private readonly string _nodeId;
 		private readonly List<string> _declaredKeys;
 		private readonly string _layoutFingerprint;
 		private readonly string _storedLayoutFingerprint;
 		private readonly Func<DateTimeOffset> _now;
+		private OrchestrationNodePhases _nodePhases;
 
 		internal NodePhasesStatusStore(
 			NodePhasesRepository repository,
@@ -30,6 +37,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			Func<DateTimeOffset> now = null)
 		{
 			_repository = repository ?? throw new ArgumentNullException(nameof(repository));
+			_eventId = eventId;
+			_nodeId = nodeId;
 
 			List<OrchestrationPhase> phaseList = phases?.ToList() ?? throw new ArgumentNullException(nameof(phases));
 			_declaredKeys = phaseList.OfType<ExecutionPhase>().Select(x => x.Key).ToList();
@@ -64,13 +73,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 		internal void SaveSuspension(ResumePoint suspendedAt, DateTimeOffset resumeTime, ScheduledTaskId resumeTask)
 		{
-			_nodePhases.ResumePhaseIndex = suspendedAt.PhaseIndex;
-			_nodePhases.WaitStarted = suspendedAt.WaitStarted;
-			_nodePhases.ResumeTime = resumeTime;
-			_nodePhases.ResumeSchedulerReference = resumeTask;
+			Write(nodePhases =>
+			{
+				nodePhases.ResumePhaseIndex = suspendedAt.PhaseIndex;
+				nodePhases.WaitStarted = suspendedAt.WaitStarted;
+				nodePhases.ResumeTime = resumeTime;
+				nodePhases.ResumeSchedulerReference = resumeTask;
 
-			ApplyLayout();
-			_repository.CreateOrUpdate(_nodePhases);
+				ApplyLayout(nodePhases);
+			});
 		}
 
 		internal void ClearSuspension()
@@ -83,12 +94,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				return;
 			}
 
-			_nodePhases.ResumePhaseIndex = null;
-			_nodePhases.WaitStarted = null;
-			_nodePhases.ResumeTime = null;
-			_nodePhases.ResumeSchedulerReference = null;
-
-			_repository.CreateOrUpdate(_nodePhases);
+			Write(nodePhases =>
+			{
+				nodePhases.ResumePhaseIndex = null;
+				nodePhases.WaitStarted = null;
+				nodePhases.ResumeTime = null;
+				nodePhases.ResumeSchedulerReference = null;
+			});
 		}
 
 		public IReadOnlyDictionary<string, PhaseStatus> Load()
@@ -101,31 +113,62 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 		public void Record(string key, PhaseStatus status, DateTimeOffset? executionStarted)
 		{
-			OrchestrationPhaseStatus phase = _nodePhases.Phases.FirstOrDefault(x => String.Equals(x.Key, key, StringComparison.Ordinal));
-			bool isNew = phase == null;
-
-			if (isNew)
-			{
-				phase = new OrchestrationPhaseStatus { Key = key };
-				_nodePhases.Phases.Add(phase);
-			}
-
-			PhaseState previousState = phase.State;
-			string previousMessage = phase.Message;
-
-			phase.State = status.State;
-			phase.Message = status.Message;
-
-			bool changed = isNew
-				|| executionStarted.HasValue
-				|| previousState != phase.State
-				|| !String.Equals(previousMessage, phase.Message, StringComparison.Ordinal)
-				|| !String.Equals(_nodePhases.PhaseLayoutFingerprint, _layoutFingerprint, StringComparison.Ordinal);
-
-			if (!changed)
+			if (!IsChange(key, status, executionStarted))
 			{
 				return;
 			}
+
+			Write(nodePhases =>
+			{
+				Apply(nodePhases, key, status, executionStarted);
+				ApplyLayout(nodePhases);
+			});
+		}
+
+		internal static string GetLayoutFingerprint(IEnumerable<OrchestrationPhase> phases)
+		{
+			return String.Join(
+				"|",
+				phases.Select(x => x is WaitPhase wait
+					? (wait.Node == null ? $"wait:{wait.PhaseKey}" : $"wait:{wait.Node}/{wait.PhaseKey}")
+					: ((ExecutionPhase)x).Key));
+		}
+
+		private void Write(Action<OrchestrationNodePhases> change)
+		{
+			// An instance that was never saved, or that was removed in the meantime, is not found; the loaded one is then saved.
+			OrchestrationNodePhases latest = _repository.GetNodePhases(_eventId, _nodeId) ?? _nodePhases;
+
+			change(latest);
+			_repository.CreateOrUpdate(latest);
+			_nodePhases = latest;
+		}
+
+		private bool IsChange(string key, PhaseStatus status, DateTimeOffset? executionStarted)
+		{
+			OrchestrationPhaseStatus phase = _nodePhases.Phases.FirstOrDefault(x => String.Equals(x.Key, key, StringComparison.Ordinal));
+
+			return phase == null
+				|| executionStarted.HasValue
+				|| phase.State != status.State
+				|| !String.Equals(phase.Message, status.Message, StringComparison.Ordinal)
+				|| !String.Equals(_nodePhases.PhaseLayoutFingerprint, _layoutFingerprint, StringComparison.Ordinal);
+		}
+
+		private void Apply(OrchestrationNodePhases nodePhases, string key, PhaseStatus status, DateTimeOffset? executionStarted)
+		{
+			OrchestrationPhaseStatus phase = nodePhases.Phases.FirstOrDefault(x => String.Equals(x.Key, key, StringComparison.Ordinal));
+
+			if (phase == null)
+			{
+				phase = new OrchestrationPhaseStatus { Key = key };
+				nodePhases.Phases.Add(phase);
+			}
+
+			PhaseState previousState = phase.State;
+
+			phase.State = status.State;
+			phase.Message = status.Message;
 
 			DateTimeOffset now = _now();
 
@@ -147,30 +190,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			}
 
 			phase.LastUpdated = now;
-
-			ApplyLayout();
-			_repository.CreateOrUpdate(_nodePhases);
 		}
 
-		internal static string GetLayoutFingerprint(IEnumerable<OrchestrationPhase> phases)
+		private void ApplyLayout(OrchestrationNodePhases nodePhases)
 		{
-			return String.Join(
-				"|",
-				phases.Select(x => x is WaitPhase wait
-					? (wait.Node == null ? $"wait:{wait.PhaseKey}" : $"wait:{wait.Node}/{wait.PhaseKey}")
-					: ((ExecutionPhase)x).Key));
-		}
+			nodePhases.PhaseLayoutFingerprint = _layoutFingerprint;
 
-		private void ApplyLayout()
-		{
-			_nodePhases.PhaseLayoutFingerprint = _layoutFingerprint;
-
-			foreach (OrchestrationPhaseStatus removed in _nodePhases.Phases.Where(x => !_declaredKeys.Contains(x.Key, StringComparer.Ordinal)).ToList())
+			foreach (OrchestrationPhaseStatus removed in nodePhases.Phases.Where(x => !_declaredKeys.Contains(x.Key, StringComparer.Ordinal)).ToList())
 			{
-				_nodePhases.Phases.Remove(removed);
+				nodePhases.Phases.Remove(removed);
 			}
 
-			foreach (OrchestrationPhaseStatus phase in _nodePhases.Phases)
+			foreach (OrchestrationPhaseStatus phase in nodePhases.Phases)
 			{
 				phase.Order = _declaredKeys.IndexOf(phase.Key);
 			}
