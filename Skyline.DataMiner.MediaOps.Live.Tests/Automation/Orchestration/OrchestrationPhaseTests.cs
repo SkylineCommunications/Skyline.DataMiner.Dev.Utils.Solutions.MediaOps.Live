@@ -67,7 +67,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 				new OrchestrationPhase[]
 				{
 					Phase.Execute("spin-up", _ => { executions++; return PhaseStatus.InProgress(); })
-						.WithStatus(_ => ++polls < 3 ? PhaseStatus.InProgress() : PhaseStatus.Completed()),
+						.WithStatus(_ =>
+						{
+							if (executions == 0)
+							{
+								return PhaseStatus.NotStarted();
+							}
+
+							return ++polls < 3 ? PhaseStatus.InProgress() : PhaseStatus.Completed();
+						}),
 					Phase.Execute("configure", _ => { followingPhaseExecuted = true; return PhaseStatus.Completed(); }),
 				},
 				CreateContext(),
