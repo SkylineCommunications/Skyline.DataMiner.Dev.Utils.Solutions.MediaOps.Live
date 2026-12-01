@@ -249,6 +249,20 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 			Record(phase.Key, status, executionStarted);
 
+			if (status.State == PhaseState.InProgress
+				&& phase.StatusMethod != null
+				&& !IsWaitedForLater(phase, index))
+			{
+				return RunWait(
+					WaitTarget.ForCurrentNode(phase),
+					index,
+					executionStarted,
+					phase.PollingInterval ?? WaitPhase.DefaultPollingInterval,
+					phase.TimeoutDuration ?? WaitPhase.DefaultTimeout,
+					phase.Key,
+					status);
+			}
+
 			return status.State == PhaseState.Failed ? PhaseRunResult.Failure(FormatFailure($"phase '{phase.Key}'", status)) : null;
 		}
 

@@ -259,7 +259,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tools
 
 			public void Unlock(string lockId, string owner)
 			{
-				// The Lock Manager releases by object ID only; an unlock delayed beyond the lease can release a successor's lock.
+				// The Lock Manager releases by object ID only. The guard's margin reduces the risk, but a delayed request can still release a later owner's lock.
 				_api.UnlockObject(new UnlockObjectRequest { ObjectId = lockId });
 			}
 

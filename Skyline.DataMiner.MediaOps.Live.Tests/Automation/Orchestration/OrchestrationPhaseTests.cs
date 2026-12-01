@@ -56,6 +56,43 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
+		public void OrchestrationPhases_ExecuteReturnsInProgress_PollsBeforeContinuing()
+		{
+			int executions = 0;
+			int polls = 0;
+			bool followingPhaseExecuted = false;
+			var sleeps = new List<TimeSpan>();
+			var clock = new FakeClock();
+			var runner = new PhaseRunner(
+				new OrchestrationPhase[]
+				{
+					Phase.Execute("spin-up", _ => { executions++; return PhaseStatus.InProgress(); })
+						.WithStatus(_ =>
+						{
+							if (executions == 0)
+							{
+								return PhaseStatus.NotStarted();
+							}
+
+							return ++polls < 3 ? PhaseStatus.InProgress() : PhaseStatus.Completed();
+						}),
+					Phase.Execute("configure", _ => { followingPhaseExecuted = true; return PhaseStatus.Completed(); }),
+				},
+				CreateContext(),
+				sleep: duration => { sleeps.Add(duration); clock.Advance(duration); },
+				now: clock.Now);
+
+			var result = runner.Run();
+
+			Assert.IsTrue(result.IsSuccess);
+			Assert.AreEqual(1, executions);
+			Assert.AreEqual(3, polls);
+			Assert.IsTrue(followingPhaseExecuted);
+			Assert.HasCount(3, sleeps);
+			Assert.AreEqual(PhaseState.Completed, runner.Statuses["spin-up"].State);
+		}
+
+		[TestMethod]
 		public void OrchestrationPhases_FailedStatus_RetriesThePhase()
 		{
 			bool executed = false;
