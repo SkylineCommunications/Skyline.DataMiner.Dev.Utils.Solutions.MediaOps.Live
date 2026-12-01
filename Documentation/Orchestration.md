@@ -133,6 +133,32 @@ orchestrationJobConfiguration.OrchestrationEvents.Add(orchestrationEventConfigur
 api.Orchestration.SaveOrchestrationJobConfiguration(orchestrationJobConfiguration);
 ```
 
+To update a job without changing specific existing events, use
+`SaveOrchestrationJobConfigurationPreservingEvents` with their IDs. The stored events are used for event-order
+validation and are not saved or rescheduled; edits to them in the supplied configuration are ignored. This also allows
+an unchanged, overdue Confirmed event to be retained while other events are updated. The method does not detect or
+retry missed orchestration.
+
+### Missed scheduled events
+
+The sliding window synchronization with a Plan helper marks an event as Failed when it is still Confirmed more
+than five minutes after its scheduled time. The failure message indicates that an Agent outage or delayed execution
+may be responsible; it does not assert that an outage occurred. The event is not automatically retried.
+
+The detector rechecks the event state and scheduled time before saving, but this is not an atomic claim. A concurrent
+execution, retry, or configuration change can race the detector, including after a Lock Manager restart. The current
+Lock Manager loses its locks on restart. Plan notification is attempted after the failure is saved, but a failed
+notification is not automatically retried. The Plan adapter can suppress notification errors, so a completed attempt
+does not guarantee that the Plan job received the error. Check the Live event as the authoritative failure record.
+
+The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
+six-hour sliding window task. Run setup after upgrading to create the check. It is not a startup hook; availability
+depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original
+scheduled time and will fail, rather than execute, if they start more than five minutes late. Manual execution and
+resume tasks retain their existing behavior. Setup updates future initial tasks to carry their original time, but leaves
+nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
+cannot distinguish a short outage from normal startup delay.
+
 ## Scheduling events
 
 ### On saving a job
@@ -786,7 +812,7 @@ When it's 10 seconds or more away, the script ends and a scheduler task resumes 
 - When a node script doesn't take over its pending resume, for example because the script no longer exists or fails before its phases run, the resume is removed once that script ends.
   The node then no longer waits, so the event can end. The sliding window cleanup also removes past resume tasks that no node waits for anymore.
 - A resume that never ran, for example because the DataMiner Agent was down at that moment, fails the event once it's more than 5 minutes overdue:
-  "The orchestration of node 'x' was not resumed: the resume that was due at 2026-11-06 10:15:00Z did not run.". The event is reported to MediaOps.PLAN, and can be retried.
+  "The orchestration of node 'x' was not resumed: the resume that was due at 2026-11-06 10:15:00Z did not run.". The event can be retried, and notification to MediaOps Plan is attempted as described under [Missed scheduled events](#missed-scheduled-events).
   This is checked after every execution of orchestration events, for the events that execution didn't handle itself, and by `SyncCurrentSlidingWindow(IMediaOpsPlanHelper)`.
   The overload without a MediaOps.PLAN helper keeps such resumes.
 - A resumed execution continues at the wait, without evaluating the earlier phases again.

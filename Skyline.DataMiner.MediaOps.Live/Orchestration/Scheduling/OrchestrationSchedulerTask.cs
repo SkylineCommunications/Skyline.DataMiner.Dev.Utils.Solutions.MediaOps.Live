@@ -2,6 +2,7 @@
 {
 	using System;
 	using System.Collections.Generic;
+	using System.Globalization;
 	using System.Linq;
 	using Newtonsoft.Json;
 	using Skyline.DataMiner.Net.Messages;
@@ -59,6 +60,8 @@
 		/// </summary>
 		internal DateTimeOffset DateTime { get; }
 
+		internal bool HasScheduledTimeParameter { get; private set; }
+
 		/// <summary>
 		/// Generates the full object array data needed to create or update a scheduled orchestration task via IDms Class Library methods.
 		/// </summary>
@@ -94,6 +97,10 @@
 
 			List<Guid> eventGuidsInput = JsonConvert.DeserializeObject<List<Guid>>(automationScriptInfo.Value);
 			orchestrationTask = new(System.DateTime.SpecifyKind(task.StartTime, DateTimeKind.Local), eventGuidsInput, new ScheduledTaskId(task.HandlingDMA, task.Id));
+			string expectedTicks = orchestrationTask.DateTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture);
+			orchestrationTask.HasScheduledTimeParameter = eventOrchestrationTask.ScriptInstance.ParameterIdToValue
+				.OfType<AutomationScriptInstanceInfo>()
+				.Any(parameter => parameter.Key == 3 && parameter.Value == expectedTicks);
 
 			return true;
 		}
@@ -126,6 +133,7 @@
 				"automation",
 				Constants.OrchestrationScriptName,
 				$"PARAMETER:2:{JsonConvert.SerializeObject(OrchestrationEventIds)}",
+				$"PARAMETER:3:{DateTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture)}",
 				"CHECKSETS:FALSE",
 				"DEFER:TRUE",
 			];

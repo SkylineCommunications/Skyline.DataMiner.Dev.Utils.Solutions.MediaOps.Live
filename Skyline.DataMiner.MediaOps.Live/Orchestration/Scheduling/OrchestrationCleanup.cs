@@ -23,6 +23,8 @@
 		/// </summary>
 		internal static readonly TimeSpan MissedResumeGrace = TimeSpan.FromMinutes(5);
 
+		internal static readonly TimeSpan MissedInitialEventGrace = TimeSpan.FromMinutes(5);
+
 		private readonly OrchestrationScheduler _scheduler;
 		private readonly OrchestrationEventRepository _repository;
 
@@ -71,6 +73,66 @@
 					resumeScheduler.DeleteResumeTask(taskId);
 				}
 			}
+		}
+
+		/// <summary>
+		/// Fails confirmed events that are still overdue after the scheduler and script startup grace period.
+		/// </summary>
+		internal void FailMissedInitialEvents(DateTimeOffset now, IMediaOpsPlanHelper planHelper)
+		{
+			if (planHelper == null)
+			{
+				throw new ArgumentNullException(nameof(planHelper));
+			}
+
+			DateTimeOffset cutoff = now - MissedInitialEventGrace;
+			// Materialize before updating: changing the filter while paging can skip remaining candidates.
+			List<OrchestrationEvent> candidates = _repository.GetOverdueConfirmedCandidates(cutoff, 100)
+				.SelectMany(page => page)
+				.ToList();
+			FailMissedInitialEvents(candidates, cutoff, planHelper);
+		}
+
+		internal void FailMissedInitialEvents(IEnumerable<OrchestrationEvent> candidates, DateTimeOffset cutoff, IMediaOpsPlanHelper planHelper)
+		{
+			var notificationErrors = new List<Exception>();
+
+			foreach (OrchestrationEvent candidate in candidates)
+			{
+				OrchestrationEvent failed = FailMissedInitialEvent(candidate, cutoff);
+				if (failed == null)
+				{
+					continue;
+				}
+
+				try
+				{
+					failed.SendPlanJobStateUpdate(planHelper);
+				}
+				catch (Exception exception)
+				{
+					notificationErrors.Add(new InvalidOperationException($"Could not report missed orchestration event '{failed.ID}' to MediaOps.PLAN.", exception));
+				}
+			}
+
+			if (notificationErrors.Count > 0)
+			{
+				throw new AggregateException("One or more missed orchestration events could not be reported to MediaOps.PLAN.", notificationErrors);
+			}
+		}
+
+		internal OrchestrationEvent FailMissedInitialEvent(OrchestrationEvent candidate, DateTimeOffset cutoff)
+		{
+			OrchestrationEvent current = _repository.Read(candidate.ID);
+			if (current == null || current.EventState != EventState.Confirmed || !current.EventTime.HasValue || current.EventTime != candidate.EventTime || current.EventTime >= cutoff)
+			{
+				return null;
+			}
+
+			current.InternalSetState(EventState.Failed);
+			current.AppendFailureInfo($"The orchestration event scheduled for {current.EventTime:u} was still Confirmed after five minutes. A DataMiner Agent outage or delayed execution may have prevented it from starting; verify the cause before retrying.");
+			_repository.CreateOrUpdate(current);
+			return current;
 		}
 
 		/// <summary>
@@ -132,8 +194,8 @@
 					orchestrationEvent.OrchestrationDuration = DateTimeOffset.UtcNow - orchestrationEvent.ActualStartTime;
 				}
 
-				orchestrationEvent.SendPlanJobStateUpdate(planHelper);
 				_repository.CreateOrUpdate(orchestrationEvent);
+				orchestrationEvent.SendPlanJobStateUpdate(planHelper);
 			}
 		}
 

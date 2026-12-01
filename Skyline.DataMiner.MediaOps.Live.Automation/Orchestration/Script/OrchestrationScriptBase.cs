@@ -18,6 +18,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Mvc.DisplayTypes;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Objects;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
@@ -396,7 +397,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 
 		private PhaseRunResult RunNodePhases(IEngine engine, IReadOnlyCollection<OrchestrationPhase> phases, Guid jobInfoId, Guid eventId, string nodeId)
 		{
-			if (!PhaseExecutionGuard.TryAcquire(engine, jobInfoId, eventId, nodeId, out PhaseExecutionGuard guard))
+			if (!PhaseExecutionGuard.TryAcquire(engine.GetUserConnection(), engine.Timeout, engine.GenerateInformation, jobInfoId, eventId, nodeId, out PhaseExecutionGuard guard))
 			{
 				throw new PhaseExecutionInProgressException($"The phases of node '{nodeId}' are already being executed for this event by another execution. This execution was stopped.");
 			}

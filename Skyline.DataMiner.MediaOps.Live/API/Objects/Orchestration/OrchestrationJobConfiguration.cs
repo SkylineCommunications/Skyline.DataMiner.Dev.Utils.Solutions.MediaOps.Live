@@ -78,13 +78,16 @@
 			// To be implemented
 		}
 
-		internal void ValidateEventsBeforeSaving(MediaOpsLiveApi api)
+		internal void ValidateEventsBeforeSaving(MediaOpsLiveApi api, IReadOnlyDictionary<Guid, OrchestrationEventConfiguration> preservedEvents = null)
 		{
-			AssignJobReferencesBeforeSaving(JobInfo.ID, OrchestrationEvents.ToList());
-			IEnumerable<OrchestrationEvent> events = OrchestrationEvents.ToList();
-			OrchestrationJob.ValidateEventInfo(events.ToList());
-			ValidateConfigurationsBeforeSaving(OrchestrationEvents);
-			ValidateOrchestrationScriptInformation(api, OrchestrationEvents);
+			List<OrchestrationEventConfiguration> events = OrchestrationEvents
+				.Select(e => preservedEvents != null && preservedEvents.TryGetValue(e.ID, out var stored) ? stored : e)
+				.ToList();
+			var preservedIds = preservedEvents == null ? null : new HashSet<Guid>(preservedEvents.Keys);
+			AssignJobReferencesBeforeSaving(JobInfo.ID, events);
+			OrchestrationJob.ValidateEventInfo(events.Cast<OrchestrationEvent>().ToList(), preservedIds);
+			ValidateConfigurationsBeforeSaving(events);
+			ValidateOrchestrationScriptInformation(api, events.Where(e => preservedIds == null || !preservedIds.Contains(e.ID)).ToList());
 		}
 
 		internal virtual void ValidateOrchestrationScriptInformation(MediaOpsLiveApi api, List<OrchestrationEventConfiguration> orchestrationEvents)

@@ -6,6 +6,7 @@
 	using System.Linq;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration;
@@ -65,6 +66,24 @@
 				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventTime).LessThanOrEqual(localEnd));
 
 			return ReadDom(filter);
+		}
+
+		/// <summary>
+		/// Reads Confirmed events before the cutoff in bounded pages across all jobs.
+		/// These are candidates, not proof of a missed dispatch; their state and occurrence must be checked again.
+		/// </summary>
+		internal IEnumerable<RepositoryPage<OrchestrationEvent>> GetOverdueConfirmedCandidates(DateTimeOffset before, int pageSize)
+		{
+			if (pageSize <= 0)
+			{
+				throw new ArgumentOutOfRangeException(nameof(pageSize));
+			}
+
+			FilterElement<DomInstance> filter = DomInstanceExposers.DomDefinitionId.Equal(SlcOrchestrationIds.Definitions.OrchestrationEvent.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventState).Equal((int)EventState.Confirmed))
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventTime).LessThan(before.UtcDateTime));
+
+			return ReadDomPaged(filter, pageSize);
 		}
 
 		/// <summary>
