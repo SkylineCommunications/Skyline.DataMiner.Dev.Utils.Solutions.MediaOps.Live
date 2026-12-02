@@ -6,15 +6,23 @@
 
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Tools;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
 
 	/// <summary>
 	/// This class contains all logic to remove unnecessary objects from past orchestration events.
 	/// </summary>
 	internal class OrchestrationCleanup
 	{
+		/// <summary>
+		/// How long after its time a resume is still expected to start. It covers the delay of the scheduler and of starting the script;
+		/// a resumed execution clears its resume as soon as it starts.
+		/// </summary>
+		internal static readonly TimeSpan MissedResumeGrace = TimeSpan.FromMinutes(5);
+
 		private readonly OrchestrationScheduler _scheduler;
 		private readonly OrchestrationEventRepository _repository;
 
@@ -42,6 +50,91 @@
 
 			ICollection<ScheduledTaskId> deletedTaskIds = _scheduler.DeleteTasks(tasksToRemove.Select(t => t.ScheduledTaskId).ToArray());
 			UpdateEvents(tasksToRemove.Where(t => deletedTaskIds.Contains(t.ScheduledTaskId)));
+		}
+
+		/// <summary>
+		/// Removes the past resume tasks that no node waits for anymore, for example because the resumed execution failed before it removed its task.
+		/// </summary>
+		/// <param name="time">The reference time.</param>
+		internal void CleanupResumeTasksBeforeTime(DateTimeOffset time)
+		{
+			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
+
+			foreach (IGrouping<Guid, ScheduledTaskId> tasksOfEvent in resumeScheduler.GetResumeTasksBefore(time).GroupBy(x => x.Value, x => x.Key))
+			{
+				HashSet<ScheduledTaskId> referenced = _repository.NodePhases.GetPendingResumes(tasksOfEvent.Key)
+					.Select(x => x.ResumeSchedulerReference)
+					.ToHashSet();
+
+				foreach (ScheduledTaskId taskId in tasksOfEvent.Where(x => !referenced.Contains(x)))
+				{
+					resumeScheduler.DeleteResumeTask(taskId);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Fails the events of which a node still waits for a resume that was due more than <see cref="MissedResumeGrace"/> ago.
+		/// A resumed execution clears the resume when it starts, so such a resume never ran, for example because its agent was down.
+		/// </summary>
+		/// <param name="now">The reference time.</param>
+		/// <param name="planHelper">The MediaOps.PLAN helper to report the failed events to.</param>
+		/// <param name="excludedEventIds">Events to leave alone, because the caller resumes them itself.</param>
+		internal void FailMissedResumes(DateTimeOffset now, IMediaOpsPlanHelper planHelper, ICollection<Guid> excludedEventIds = null)
+		{
+			if (planHelper == null)
+			{
+				throw new ArgumentNullException(nameof(planHelper));
+			}
+
+			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
+
+			foreach (IGrouping<Guid, OrchestrationNodePhases> missedOfEvent in _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).GroupBy(x => x.EventReference.ID))
+			{
+				if (excludedEventIds != null && excludedEventIds.Contains(missedOfEvent.Key))
+				{
+					continue;
+				}
+
+				var failures = new List<string>();
+
+				foreach (OrchestrationNodePhases missed in missedOfEvent)
+				{
+					// Another execution can have taken over or failed this resume since it was read.
+					if (!_repository.NodePhases.TryClearResume(missed))
+					{
+						continue;
+					}
+
+					failures.Add($"The orchestration of node '{missed.NodeId}' was not resumed: the resume that was due at {missed.ResumeTime:u} did not run.");
+					resumeScheduler.DeleteResumeTask(missed.ResumeSchedulerReference);
+				}
+
+				if (failures.Count == 0)
+				{
+					continue;
+				}
+
+				OrchestrationEvent orchestrationEvent = _repository.Read(missedOfEvent.Key);
+				if (orchestrationEvent?.EventState != EventState.Configuring)
+				{
+					continue;
+				}
+
+				orchestrationEvent.InternalSetState(EventState.Failed);
+				foreach (string failure in failures)
+				{
+					orchestrationEvent.AppendFailureInfo(failure);
+				}
+
+				if (orchestrationEvent.ActualStartTime != null)
+				{
+					orchestrationEvent.OrchestrationDuration = DateTimeOffset.UtcNow - orchestrationEvent.ActualStartTime;
+				}
+
+				orchestrationEvent.SendPlanJobStateUpdate(planHelper);
+				_repository.CreateOrUpdate(orchestrationEvent);
+			}
 		}
 
 		private void UpdateEvents(IEnumerable<OrchestrationSchedulerTask> removedTasks)

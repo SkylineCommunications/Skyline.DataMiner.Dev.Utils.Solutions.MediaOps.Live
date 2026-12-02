@@ -9,6 +9,7 @@
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
 
 	internal class OrchestrationSlidingWindowScheduler
 	{
@@ -36,15 +37,23 @@
 			WindowBaseTime = windowBaseTime;
 		}
 
-		public void SyncSchedulerWithWindow()
+		public void SyncSchedulerWithWindow(IMediaOpsPlanHelper planHelper = null)
 		{
-			RemoveEventsBeforeWindow();
+			RemoveEventsBeforeWindow(planHelper);
 			CreateOrUpdateAllEventsInWindow();
 		}
 
-		private void RemoveEventsBeforeWindow()
+		private void RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
 		{
 			_orchestrationCleanup.CleanupSchedulerTasksBeforeTime(WindowStartTime);
+
+			// A missed resume is not kept until it falls before the window: its event would stay in Configuring all that time.
+			if (planHelper != null)
+			{
+				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper);
+			}
+
+			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime);
 		}
 
 		private void CreateOrUpdateAllEventsInWindow()

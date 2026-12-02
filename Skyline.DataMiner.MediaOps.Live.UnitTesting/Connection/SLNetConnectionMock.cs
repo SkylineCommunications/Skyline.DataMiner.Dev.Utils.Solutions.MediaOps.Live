@@ -9,12 +9,13 @@
 	using Skyline.DataMiner.Net.Async;
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.SubscriptionFilters;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting.Simulation;
 
 	/// <summary>
 	/// A mock implementation of <see cref="IConnection"/> used for testing purposes.
 	/// </summary>
-	public sealed class SLNetConnectionMock : IConnection
+	public sealed class SLNetConnectionMock : IConnection, ISimulatedConnection
 	{
 		private readonly ConcurrentDictionary<string, SubscriptionSet> _subscriptions = new ConcurrentDictionary<string, SubscriptionSet>();
 
@@ -215,7 +216,7 @@
 		public bool IsReceiving => true;
 
 		/// <inheritdoc/>
-		public ServerDetails ServerDetails => throw new NotImplementedException();
+		public ServerDetails ServerDetails => new ServerDetails { AgentID = Dms.Agents.Keys.OrderBy(x => x).FirstOrDefault() };
 
 #pragma warning disable CS0067 // The event is never used
 		/// <inheritdoc/>
