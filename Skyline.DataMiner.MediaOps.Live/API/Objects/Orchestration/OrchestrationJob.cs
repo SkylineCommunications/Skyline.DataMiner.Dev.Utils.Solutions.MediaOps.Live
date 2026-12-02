@@ -100,13 +100,13 @@
 		/// </summary>
 		public List<OrchestrationEvent> OrchestrationEvents { get; }
 
-		private static void ValidateEventTimesBeforeSaving(IList<OrchestrationEvent> orchestrationEvents)
+		private static void ValidateEventTimesBeforeSaving(IList<OrchestrationEvent> orchestrationEvents, ISet<Guid> preservedEventIds = null)
 		{
 			var now = DateTimeOffset.UtcNow;
 
 			foreach (var e in orchestrationEvents)
 			{
-				if (e.EventState != EventState.Confirmed)
+				if (e.EventState != EventState.Confirmed || (preservedEventIds != null && preservedEventIds.Contains(e.ID)))
 				{
 					continue;
 				}
@@ -300,9 +300,9 @@
 			}
 		}
 
-		internal static void ValidateEventInfo(IList<OrchestrationEvent> orchestrationEvents)
+		internal static void ValidateEventInfo(IList<OrchestrationEvent> orchestrationEvents, ISet<Guid> preservedEventIds = null)
 		{
-			ValidateEventTimesBeforeSaving(orchestrationEvents);
+			ValidateEventTimesBeforeSaving(orchestrationEvents, preservedEventIds);
 			ValidateEventTypesBeforeSaving(orchestrationEvents);
 			ValidateEventOrderBeforeSaving(orchestrationEvents);
 		}

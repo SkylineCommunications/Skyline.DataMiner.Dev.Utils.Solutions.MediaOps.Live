@@ -355,9 +355,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				orchestrationEventConfiguration.InternalSetState(EventState.Completed);
 			}
 
-			orchestrationEventConfiguration.SendPlanJobStateUpdate(_planHelper);
-
 			writeBuffer.Enqueue(orchestrationEventConfiguration);
+
+			orchestrationEventConfiguration.SendPlanJobStateUpdate(_planHelper);
 		}
 
 		private bool HasPendingResumes(OrchestrationEventConfiguration orchestrationEventConfiguration)

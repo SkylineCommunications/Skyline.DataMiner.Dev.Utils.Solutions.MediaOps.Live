@@ -4,6 +4,7 @@ using Skyline.DataMiner.Net.Messages.SLDataGateway;
 using Skyline.DataMiner.Solutions.MediaOps.Live.API;
 using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
+using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
 using Skyline.DataMiner.Solutions.MediaOps.Live.GQI.Metrics;
 using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
 
@@ -118,5 +119,78 @@ public class MediaOps_LiveApi_Tests_OrchestrationEvent
 
 		Assert.Throws<ArgumentNullException>(() => api.Orchestration.ReadEventsPaged(null));
 		Assert.Throws<ArgumentOutOfRangeException>(() => api.Orchestration.ReadEventsPaged(OrchestrationEventExposers.Name.Equal("x"), 0));
+	}
+
+	[TestMethod]
+	public void GetOverdueConfirmedCandidates_FiltersAtStorageAndReadsBoundedPages()
+	{
+		var simulation = new MediaOpsLiveSimulation();
+		var connection = new ConnectionInterceptor(simulation.Dms.CreateConnection());
+		var api = new MediaOpsLiveApi(connection);
+		var repository = new OrchestrationEventRepository(api);
+		var cutoff = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+		var cases = new[]
+		{
+			(cutoff.AddYears(-1), EventState.Confirmed),
+			(cutoff.AddMinutes(-1), EventState.Confirmed),
+			(cutoff.AddSeconds(-1), EventState.Confirmed),
+			(cutoff, EventState.Confirmed),
+			(cutoff.AddSeconds(1), EventState.Confirmed),
+			(cutoff.AddMinutes(-1), EventState.Draft),
+			(cutoff.AddMinutes(-1), EventState.Configuring),
+			(cutoff.AddMinutes(-1), EventState.Completed),
+			(cutoff.AddMinutes(-1), EventState.Failed),
+			(cutoff.AddMinutes(-1), EventState.Cancelled),
+		};
+		var job = api.Orchestration.GetOrCreateNewOrchestrationJob(Guid.NewGuid().ToString());
+		foreach (var item in cases)
+		{
+			job.OrchestrationEvents.Add(new OrchestrationEvent
+			{
+				EventTime = DateTimeOffset.UtcNow.AddHours(1),
+				EventState = EventState.Draft,
+				EventType = EventType.Other,
+				Name = Guid.NewGuid().ToString(),
+			});
+		}
+
+		api.Orchestration.SaveOrchestrationJob(job);
+		for (int i = 0; i < cases.Length; i++)
+		{
+			job.OrchestrationEvents[i].EventTime = cases[i].Item1;
+			job.OrchestrationEvents[i].InternalSetState(cases[i].Item2);
+		}
+
+		repository.CreateOrUpdate(job.OrchestrationEvents);
+		var otherJob = api.Orchestration.GetOrCreateNewOrchestrationJob(Guid.NewGuid().ToString());
+		var otherEvent = new OrchestrationEvent
+		{
+			EventTime = DateTimeOffset.UtcNow.AddHours(1),
+			EventState = EventState.Draft,
+			EventType = EventType.Other,
+			Name = "Another job",
+		};
+		otherJob.OrchestrationEvents.Add(otherEvent);
+		api.Orchestration.SaveOrchestrationJob(otherJob);
+		otherEvent.EventTime = cutoff.AddDays(-30);
+		otherEvent.InternalSetState(EventState.Confirmed);
+		repository.CreateOrUpdate(otherEvent);
+
+		using (var metrics = new ConnectionMetrics(connection))
+		{
+			var firstPage = repository.GetOverdueConfirmedCandidates(cutoff, 2).First();
+			Assert.HasCount(2, firstPage);
+			Assert.IsTrue(firstPage.HasNextPage);
+			Assert.AreEqual(1UL, metrics.NumberOfDomRequests);
+			Assert.AreEqual(2UL, metrics.NumberOfDomInstancesRetrieved);
+		}
+
+		var pages = repository.GetOverdueConfirmedCandidates(cutoff, 2).ToList();
+		Assert.HasCount(2, pages);
+		Assert.IsFalse(pages.Last().HasNextPage);
+		CollectionAssert.AreEquivalent(
+			job.OrchestrationEvents.Take(3).Select(e => e.ID).Concat(new[] { otherEvent.ID }).ToList(),
+			pages.SelectMany(page => page).Select(e => e.ID).ToList());
+		Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => repository.GetOverdueConfirmedCandidates(cutoff, 0));
 	}
 }

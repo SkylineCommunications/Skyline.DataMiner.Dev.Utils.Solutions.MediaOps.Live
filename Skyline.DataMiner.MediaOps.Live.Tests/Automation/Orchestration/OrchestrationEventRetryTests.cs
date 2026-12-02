@@ -17,10 +17,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Objects;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
 
 	using OrchestrationScriptInput = Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Objects.OrchestrationScriptInput;
@@ -29,6 +31,227 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	public sealed class OrchestrationEventRetryTests
 	{
 		private const string NodeId = "node-a";
+
+		[TestMethod]
+		public void ScheduledEvents_ArrivingAfterGraceFailWithoutExecutingAndCanBeRetried()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var ev = SaveEvent(api, out _);
+			var scheduledTime = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			ev.EventTime = scheduledTime;
+			repository.CreateOrUpdate(ev);
+
+			api.Orchestration.ExecuteScheduledEvents([ev.ID], scheduledTime, scheduledTime.AddMinutes(6), api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+			api.Orchestration.RetryEvents([ev.ID], api.GetMediaOpsPlanHelper());
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void ScheduledEvents_AtGraceBoundaryExecuteNormally()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			var scheduledTime = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			ev.EventTime = scheduledTime;
+			new OrchestrationEventRepository(api).CreateOrUpdate(ev);
+
+			api.Orchestration.ExecuteScheduledEvents([ev.ID], scheduledTime, scheduledTime.AddMinutes(5), api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void ScheduledEvents_ChangedOccurrenceOrFailedEventIsNotExecuted()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var rescheduled = SaveEvent(api, out _);
+			var failed = SaveEvent(api, out _);
+			var scheduledTime = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			rescheduled.EventTime = scheduledTime.AddMinutes(1);
+			failed.EventTime = scheduledTime;
+			failed.InternalSetState(EventState.Failed);
+			repository.CreateOrUpdate(new[] { rescheduled, failed });
+
+			api.Orchestration.ExecuteScheduledEvents([rescheduled.ID, failed.ID], scheduledTime, scheduledTime, api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Confirmed, GetEvent(api, rescheduled.ID).EventState);
+			Assert.AreEqual(EventState.Failed, GetEvent(api, failed.ID).EventState);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void ScheduledEvents_TooEarlyTaskIsRejected()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			var scheduledTime = ev.EventTime.Value;
+
+			Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.ExecuteScheduledEvents(
+				[ev.ID], scheduledTime, scheduledTime.AddSeconds(-6), api.GetMediaOpsPlanHelper()));
+
+			Assert.AreEqual(EventState.Confirmed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void ScheduledEvents_ExplicitImmediateExecutionStillRunsAnOverdueEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			ev.EventTime = DateTimeOffset.UtcNow.AddMinutes(-10);
+			new OrchestrationEventRepository(api).CreateOrUpdate(ev);
+
+			api.Orchestration.ExecuteEventsNow([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedScheduledEvents_CanBeCheckedWithoutSynchronizingTheWindow()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			ev.EventTime = DateTimeOffset.UtcNow.AddMinutes(-10);
+			new OrchestrationEventRepository(api).CreateOrUpdate(ev);
+
+			api.Orchestration.FailMissedScheduledEvents(api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedInitialEvents_SlidingWindowFailsOverdueEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var ev = SaveEvent(api, out _);
+			var now = DateTimeOffset.UtcNow;
+			ev.EventTime = now.AddMinutes(-10);
+			repository.CreateOrUpdate(ev);
+
+			api.Orchestration.SyncCurrentSlidingWindow(now, api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedInitialEvents_FailsOnlyOverdueConfirmedEventsAndNotifiesOnce()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var missed = SaveEvent(api, out _);
+			var withinGrace = SaveEvent(api, out _);
+			var completed = SaveEvent(api, out _);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			missed.EventTime = now.AddMinutes(-6);
+			missed.EventType = EventType.PrerollStart;
+			withinGrace.EventTime = now.AddMinutes(-5);
+			completed.EventTime = now.AddMinutes(-6);
+			completed.InternalSetState(EventState.Completed);
+			repository.CreateOrUpdate(new[] { missed, withinGrace, completed });
+			var planHelper = new Mock<IMediaOpsPlanHelper>();
+			var cleanup = new OrchestrationCleanup(repository);
+
+			cleanup.FailMissedInitialEvents(now, planHelper.Object);
+			cleanup.FailMissedInitialEvents(now, planHelper.Object);
+
+			var stored = GetEvent(api, missed.ID);
+			Assert.AreEqual(EventState.Failed, stored.EventState);
+			StringAssert.Contains(stored.FailureInfo, "DataMiner Agent outage or delayed execution");
+			Assert.AreEqual(EventState.Confirmed, GetEvent(api, withinGrace.ID).EventState);
+			Assert.AreEqual(EventState.Completed, GetEvent(api, completed.ID).EventState);
+			planHelper.Verify(x => x.UpdateJobState(It.Is<OrchestrationEvent>(e => e.ID == missed.ID && e.EventState == EventState.Failed)), Times.Once);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedInitialEvents_StaleCandidateDoesNotFailChangedOrRescheduledEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var ev = SaveEvent(api, out _);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			ev.EventTime = now.AddMinutes(-10);
+			repository.CreateOrUpdate(ev);
+			var candidate = repository.Read(ev.ID);
+			ev.EventTime = now.AddMinutes(-9);
+			repository.CreateOrUpdate(ev);
+			var cleanup = new OrchestrationCleanup(repository);
+
+			Assert.IsNull(cleanup.FailMissedInitialEvent(candidate, now.AddMinutes(-5)));
+			Assert.AreEqual(EventState.Confirmed, repository.Read(ev.ID).EventState);
+			candidate = repository.Read(ev.ID);
+			ev.InternalSetState(EventState.Configuring);
+			repository.CreateOrUpdate(ev);
+			Assert.IsNull(cleanup.FailMissedInitialEvent(candidate, now.AddMinutes(-5)));
+			Assert.AreEqual(EventState.Configuring, repository.Read(ev.ID).EventState);
+		}
+
+		[TestMethod]
+		public void MissedInitialEvents_CanBeRetriedExplicitly()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var ev = SaveEvent(api, out _);
+			var now = DateTimeOffset.UtcNow;
+			ev.EventTime = now.AddMinutes(-10);
+			repository.CreateOrUpdate(ev);
+
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, api.GetMediaOpsPlanHelper());
+			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+			api.Orchestration.RetryEvents([ev.ID], api.GetMediaOpsPlanHelper());
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedInitialEvents_ProcessesEveryPageAndPersistsBeforeReportingFailures()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var template = SaveEvent(api, out _);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var events = Enumerable.Range(0, 101).Select(i => new OrchestrationEvent
+			{
+				Name = $"Missed {i}",
+				EventType = EventType.PrerollStart,
+				EventState = EventState.Confirmed,
+				EventTime = now.AddHours(-1),
+				JobInfoReference = template.JobInfoReference,
+			}).ToList();
+			repository.CreateOrUpdate(events);
+			var planHelper = new Mock<IMediaOpsPlanHelper>();
+			planHelper.Setup(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()))
+				.Throws(new InvalidOperationException("Plan unavailable"));
+
+			var exception = Assert.ThrowsExactly<AggregateException>(() => new OrchestrationCleanup(repository).FailMissedInitialEvents(now, planHelper.Object));
+
+			Assert.HasCount(101, exception.InnerExceptions);
+			Assert.IsTrue(events.All(e => repository.Read(e.ID).EventState == EventState.Failed));
+			planHelper.Verify(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()), Times.Exactly(101));
+		}
 
 		[TestMethod]
 		public void OrchestrationEventRetry_FailedEvent_RunsAgainAndCompletes()
@@ -94,6 +317,57 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
+		public void OrchestrationEventRetry_InBackground_WhenEventIsLocked_DoesNotHandOffAndCanBeRetriedLater()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _);
+			MarkFailed(api, ev.ID, "The scheduled execution did not start.");
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquireEvent(api.Connection, TimeSpan.FromMinutes(1), null, ev.ID, out var guard));
+
+			using (guard)
+			{
+				var exception = Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.RetryEventsInBackground([ev.ID]));
+				StringAssert.Contains(exception.Message, ev.ID.ToString());
+				Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
+				Assert.AreEqual("The scheduled execution did not start.", GetEvent(api, ev.ID).FailureInfo);
+				Assert.IsEmpty(simulation.Dms.ExecutedScripts.Where(x => x.ScriptName == Constants.OrchestrationRetryScriptName));
+			}
+
+			api.Orchestration.RetryEventsInBackground([ev.ID]);
+
+			Assert.AreEqual(EventState.Configuring, GetEvent(api, ev.ID).EventState);
+			Assert.HasCount(1, simulation.Dms.ExecutedScripts.Where(x => x.ScriptName == Constants.OrchestrationRetryScriptName));
+			api.Orchestration.ExecuteBackgroundRetries([ev.ID], api.GetMediaOpsPlanHelper());
+			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void OrchestrationEventRetry_InBackground_WhenOneEventIsLocked_ReleasesTheOtherLocks()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var events = new[] { SaveEvent(api, out _), SaveEvent(api, out _) }.OrderBy(x => x.ID).ToArray();
+			foreach (var ev in events)
+			{
+				MarkFailed(api, ev.ID, "Missed.");
+			}
+
+			Assert.IsTrue(PhaseExecutionGuard.TryAcquireEvent(api.Connection, TimeSpan.FromMinutes(1), null, events[1].ID, out var held));
+			using (held)
+			{
+				Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.RetryEventsInBackground(events.Select(x => x.ID)));
+				Assert.IsTrue(PhaseExecutionGuard.TryAcquireEvent(api.Connection, TimeSpan.FromMinutes(1), null, events[0].ID, out var released));
+				released.Dispose();
+			}
+
+			Assert.AreEqual(EventState.Failed, GetEvent(api, events[0].ID).EventState);
+			Assert.AreEqual(EventState.Failed, GetEvent(api, events[1].ID).EventState);
+			Assert.IsEmpty(simulation.Dms.ExecutedScripts.Where(x => x.ScriptName == Constants.OrchestrationRetryScriptName));
+		}
+
+		[TestMethod]
 		public void OrchestrationEventRetry_BackgroundRetries_RunTheHandedOffEventAndSkipTheOthers()
 		{
 			var simulation = new MediaOpsLiveSimulation();
@@ -141,6 +415,70 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			var stored = GetEvent(api, ev.ID);
 			Assert.AreEqual(EventState.Failed, stored.EventState);
 			Assert.IsFalse(String.IsNullOrEmpty(stored.FailureInfo));
+		}
+
+		[TestMethod]
+		[DataRow("Script_Success", EventState.Completed)]
+		[DataRow("Script_Fail", EventState.Failed)]
+		public void OrchestrationEventExecution_PlanNotificationFails_KeepsTheOrchestrationResult(string script, EventState expectedState)
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var ev = SaveEvent(api, out _, script);
+			ev.EventType = EventType.PrerollStart;
+			new OrchestrationEventRepository(api).CreateOrUpdate(ev);
+			var planHelper = new Mock<IMediaOpsPlanHelper>();
+			planHelper.Setup(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()))
+				.Throws(new InvalidOperationException("Plan unavailable"));
+
+			var exception = Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.ExecuteEventsNow([ev.ID], planHelper.Object));
+
+			Assert.AreEqual("Plan unavailable", exception.Message);
+			var stored = GetEvent(api, ev.ID);
+			Assert.AreEqual(expectedState, stored.EventState);
+			if (expectedState == EventState.Failed)
+			{
+				Assert.IsFalse(String.IsNullOrEmpty(stored.FailureInfo));
+			}
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public async Task OrchestrationEventExecution_StaleSnapshotOfFailedEvent_DoesNotExecuteIt(bool asynchronous)
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var missed = SaveEvent(api, out _);
+			var healthy = SaveEvent(api, out _);
+			var missedTask = missed.SchedulerReference;
+			MarkFailed(api, missed.ID, "The scheduled execution did not start.");
+			var planHelper = api.GetMediaOpsPlanHelper();
+
+			InvalidOperationException exception;
+			if (asynchronous)
+			{
+				exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+					() => api.Orchestration.ExecuteEventsNowAsync([missed, healthy], planHelper));
+			}
+			else
+			{
+				exception = Assert.ThrowsExactly<InvalidOperationException>(
+					() => api.Orchestration.ExecuteEventsNow([missed, healthy], planHelper));
+			}
+
+			StringAssert.Contains(exception.Message, missed.ID.ToString());
+			var stored = GetEvent(api, missed.ID);
+			Assert.AreEqual(EventState.Failed, stored.EventState);
+			Assert.AreEqual("The scheduled execution did not start.", stored.FailureInfo);
+			Assert.AreEqual(missedTask, stored.SchedulerReference);
+			Assert.AreEqual(EventState.Completed, GetEvent(api, healthy.ID).EventState);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: false));
+
+			api.Orchestration.RetryEvents([missed.ID], planHelper);
+
+			Assert.AreEqual(EventState.Completed, GetEvent(api, missed.ID).EventState);
+			Assert.AreEqual(2, CountNodeScriptExecutions(simulation, resume: false));
 		}
 
 		[TestMethod]
