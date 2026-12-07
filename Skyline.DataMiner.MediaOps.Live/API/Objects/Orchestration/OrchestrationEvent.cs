@@ -312,6 +312,76 @@
 			}
 		}
 
+		/// <summary>
+		/// Gets the failure notification that still has to be delivered to MediaOps.PLAN, or <see langword="null"/> when none is pending.
+		/// </summary>
+		internal PendingPlanNotification PendingPlanNotification
+		{
+			get
+			{
+				OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+				if (String.IsNullOrEmpty(info.PlanNotificationOccurrence))
+				{
+					return null;
+				}
+
+				return new PendingPlanNotification(
+					ID,
+					info.PlanNotificationOccurrence,
+					ToUtc(info.PlanNotificationCreated),
+					ToUtc(info.PlanNotificationDue),
+					(int)(info.PlanNotificationAttempts ?? 0),
+					info.PlanNotificationLastError);
+			}
+		}
+
+		/// <summary>
+		/// Gets a value indicating whether the pending notification was changed through this object since it was loaded or last saved.
+		/// Saving an object that didn't change it keeps the stored notification, so a stale copy can't drop or resurrect one.
+		/// </summary>
+		internal bool HasPlanNotificationChanges { get; private set; }
+
+		internal void MarkPlanNotificationPending(DateTimeOffset now)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationOccurrence = Guid.NewGuid().ToString();
+			info.PlanNotificationCreated = now.UtcDateTime;
+			info.PlanNotificationDue = now.UtcDateTime;
+			info.PlanNotificationAttempts = 0;
+			info.PlanNotificationLastError = null;
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void RecordPlanNotificationAttempt(DateTimeOffset nextAttempt, string error)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationAttempts = (info.PlanNotificationAttempts ?? 0) + 1;
+			info.PlanNotificationDue = nextAttempt.UtcDateTime;
+			info.PlanNotificationLastError = error;
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void ClearPlanNotification()
+		{
+			CopyPlanNotification(null);
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void KeepStoredPlanNotification(OrchestrationEvent stored)
+		{
+			if (HasPlanNotificationChanges)
+			{
+				return;
+			}
+
+			CopyPlanNotification(stored?._domInstance.OrchestrationEventInfo);
+		}
+
+		internal void AcceptPlanNotificationChanges()
+		{
+			HasPlanNotificationChanges = false;
+		}
+
 		internal void SendPlanJobStateUpdate(IMediaOpsPlanHelper planHelper)
 		{
 			if (planHelper is null)
@@ -325,6 +395,21 @@
 			}
 
 			planHelper.UpdateJobState(this);
+		}
+
+		private static DateTimeOffset? ToUtc(DateTime? value)
+		{
+			return value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
+		}
+
+		private void CopyPlanNotification(OrchestrationEventInfoSection source)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationOccurrence = source?.PlanNotificationOccurrence;
+			info.PlanNotificationCreated = source?.PlanNotificationCreated;
+			info.PlanNotificationDue = source?.PlanNotificationDue;
+			info.PlanNotificationAttempts = source?.PlanNotificationAttempts;
+			info.PlanNotificationLastError = source?.PlanNotificationLastError;
 		}
 
 		private void PublicSetState(EventState state)

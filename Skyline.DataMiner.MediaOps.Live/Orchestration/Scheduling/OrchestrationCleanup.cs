@@ -78,7 +78,7 @@
 		/// <summary>
 		/// Fails confirmed events that are still overdue after the scheduler and script startup grace period.
 		/// </summary>
-		internal void FailMissedInitialEvents(DateTimeOffset now, IMediaOpsPlanHelper planHelper)
+		internal void FailMissedInitialEvents(DateTimeOffset now, IMediaOpsPlanHelper planHelper, PlanFailureNotifier notifier = null)
 		{
 			if (planHelper == null)
 			{
@@ -90,29 +90,24 @@
 			List<OrchestrationEvent> candidates = _repository.GetOverdueConfirmedCandidates(cutoff, 100)
 				.SelectMany(page => page)
 				.ToList();
-			FailMissedInitialEvents(candidates, cutoff, planHelper);
+			FailMissedInitialEvents(candidates, cutoff, planHelper, notifier);
 		}
 
-		internal void FailMissedInitialEvents(IEnumerable<OrchestrationEvent> candidates, DateTimeOffset cutoff, IMediaOpsPlanHelper planHelper)
+		internal void FailMissedInitialEvents(IEnumerable<OrchestrationEvent> candidates, DateTimeOffset cutoff, IMediaOpsPlanHelper planHelper, PlanFailureNotifier notifier = null)
 		{
+			DateTimeOffset now = cutoff + MissedInitialEventGrace;
+			notifier = notifier ?? new PlanFailureNotifier(_repository, planHelper);
 			var notificationErrors = new List<Exception>();
 
 			foreach (OrchestrationEvent candidate in candidates)
 			{
-				OrchestrationEvent failed = FailMissedInitialEvent(candidate, cutoff);
+				OrchestrationEvent failed = FailMissedInitialEvent(candidate, cutoff, now);
 				if (failed == null)
 				{
 					continue;
 				}
 
-				try
-				{
-					failed.SendPlanJobStateUpdate(planHelper);
-				}
-				catch (Exception exception)
-				{
-					notificationErrors.Add(new InvalidOperationException($"Could not report missed orchestration event '{failed.ID}' to MediaOps.PLAN.", exception));
-				}
+				NotifyPlan(failed, now, notifier, planHelper, notificationErrors);
 			}
 
 			if (notificationErrors.Count > 0)
@@ -123,6 +118,11 @@
 
 		internal OrchestrationEvent FailMissedInitialEvent(OrchestrationEvent candidate, DateTimeOffset cutoff)
 		{
+			return FailMissedInitialEvent(candidate, cutoff, cutoff + MissedInitialEventGrace);
+		}
+
+		internal OrchestrationEvent FailMissedInitialEvent(OrchestrationEvent candidate, DateTimeOffset cutoff, DateTimeOffset now)
+		{
 			OrchestrationEvent current = _repository.Read(candidate.ID);
 			if (current == null || current.EventState != EventState.Confirmed || !current.EventTime.HasValue || current.EventTime != candidate.EventTime || current.EventTime >= cutoff)
 			{
@@ -131,6 +131,7 @@
 
 			current.InternalSetState(EventState.Failed);
 			current.AppendFailureInfo($"The orchestration event scheduled for {current.EventTime:u} was still Confirmed after five minutes. A DataMiner Agent outage or delayed execution may have prevented it from starting; verify the cause before retrying.");
+			MarkPlanNotificationPending(current, now);
 			_repository.CreateOrUpdate(current);
 			return current;
 		}
@@ -150,6 +151,8 @@
 			}
 
 			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
+			var notifier = new PlanFailureNotifier(_repository, planHelper);
+			var notificationErrors = new List<Exception>();
 
 			foreach (IGrouping<Guid, OrchestrationNodePhases> missedOfEvent in _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).GroupBy(x => x.EventReference.ID))
 			{
@@ -194,8 +197,44 @@
 					orchestrationEvent.OrchestrationDuration = DateTimeOffset.UtcNow - orchestrationEvent.ActualStartTime;
 				}
 
+				MarkPlanNotificationPending(orchestrationEvent, now);
 				_repository.CreateOrUpdate(orchestrationEvent);
-				orchestrationEvent.SendPlanJobStateUpdate(planHelper);
+				NotifyPlan(orchestrationEvent, now, notifier, planHelper, notificationErrors);
+			}
+
+			if (notificationErrors.Count > 0)
+			{
+				throw new AggregateException("One or more missed resumes could not be reported to MediaOps.PLAN.", notificationErrors);
+			}
+		}
+
+		// The notification is saved together with the failure, so it survives when this run stops before delivering it.
+		private void MarkPlanNotificationPending(OrchestrationEvent failed, DateTimeOffset now)
+		{
+			if (failed.EventType != EventType.Other && _repository.CanStorePlanNotifications())
+			{
+				failed.MarkPlanNotificationPending(now);
+			}
+		}
+
+		private static void NotifyPlan(OrchestrationEvent failed, DateTimeOffset now, PlanFailureNotifier notifier, IMediaOpsPlanHelper planHelper, ICollection<Exception> notificationErrors)
+		{
+			PendingPlanNotification pending = failed.PendingPlanNotification;
+			if (pending != null)
+			{
+				// A failed delivery stays pending and is retried by the missed-events check.
+				notifier.Deliver(pending, now, out _);
+				return;
+			}
+
+			// Without the stored notification (setup not yet run after an upgrade), the delivery is attempted once, as before.
+			try
+			{
+				failed.SendPlanJobStateUpdate(planHelper);
+			}
+			catch (Exception exception)
+			{
+				notificationErrors.Add(new InvalidOperationException($"Could not report missed orchestration event '{failed.ID}' to MediaOps.PLAN.", exception));
 			}
 		}
 

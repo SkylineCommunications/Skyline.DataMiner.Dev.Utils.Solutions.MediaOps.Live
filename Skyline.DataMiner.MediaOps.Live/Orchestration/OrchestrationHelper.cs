@@ -66,18 +66,23 @@ public class OrchestrationHelper
 	internal NodeContextValueRepository NodeContextValues => _nodeContextValueRepository;
 
 	/// <summary>
-	///     Fails confirmed initial events that remain overdue beyond the scheduler startup grace period.
+	///     Fails confirmed initial events that remain overdue beyond the scheduler startup grace period,
+	///     and reports recorded failures that MediaOps.PLAN did not confirm yet.
 	///     This does not rebuild the sliding window or execute orchestration.
 	/// </summary>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper used to report failures.</param>
-	public void FailMissedScheduledEvents(IMediaOpsPlanHelper mediaOpsPlanHelper)
+	/// <returns>The deliveries of this run and the failures that still need to be reported to MediaOps.PLAN.</returns>
+	public MissedOrchestrationCheckResult FailMissedScheduledEvents(IMediaOpsPlanHelper mediaOpsPlanHelper)
 	{
 		if (mediaOpsPlanHelper is null)
 		{
 			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
 		}
 
-		new OrchestrationCleanup(_orchestrationEventRepository).FailMissedInitialEvents(DateTimeOffset.UtcNow, mediaOpsPlanHelper);
+		DateTimeOffset now = DateTimeOffset.UtcNow;
+		var notifier = new PlanFailureNotifier(_orchestrationEventRepository, mediaOpsPlanHelper);
+		new OrchestrationCleanup(_orchestrationEventRepository).FailMissedInitialEvents(now, mediaOpsPlanHelper, notifier);
+		return notifier.DeliverDue(now);
 	}
 
 	/// <summary>

@@ -147,9 +147,36 @@ may be responsible; it does not assert that an outage occurred. The event is not
 
 The detector rechecks the event state and scheduled time before saving, but this is not an atomic claim. A concurrent
 execution, retry, or configuration change can race the detector, including after a Lock Manager restart. The current
-Lock Manager loses its locks on restart. Plan notification is attempted after the failure is saved, but a failed
-notification is not automatically retried. The Plan adapter can suppress notification errors, so a completed attempt
-does not guarantee that the Plan job received the error. Check the Live event as the authoritative failure record.
+Lock Manager loses its locks on restart. The Live event remains the authoritative failure record.
+
+#### Reporting missed failures to MediaOps.PLAN
+
+A missed initial event, a late scheduled execution, and a missed resume save the failure together with a pending
+notification for MediaOps.PLAN on the event. Delivery is attempted right away; when MediaOps.PLAN does not confirm it,
+the notification stays pending on the event and the one-minute check (`FailMissedScheduledEvents`) delivers it again.
+This survives a crash of the script or a DataMiner Agent restart between saving the failure and notifying MediaOps.PLAN.
+
+- Only the notification is retried. The orchestration is never executed again by this mechanism.
+- MediaOps.PLAN records the failure as an orchestration error on the job. The job lifecycle state isn't changed.
+- Delivery is at least once. When the check stops after MediaOps.PLAN received the failure but before the
+  confirmation is saved, the failure is delivered again, which MediaOps.PLAN handles as an update of the same error.
+- Each delivery reports the current failure of the event, so a retry can't overwrite a newer error.
+- Failed deliveries are retried after 1 minute, doubling up to once per hour. They are never discarded.
+- A run delivers at most 50 notifications, the ones that have been due longest first.
+- An event that is retried no longer reports the earlier failure: its retry reports its own result.
+- Events of type `Other` have no MediaOps.PLAN job state and don't keep a pending notification.
+- Failures recorded before upgrading aren't reported again. Until setup is run after upgrading, the event can't store
+  the notification, and delivery of a new failure is attempted once, as before.
+- A notification whose MediaOps.PLAN job can't be found stays pending. Retry the event, or delete it, to resolve it.
+
+`FailMissedScheduledEvents` returns a `MissedOrchestrationCheckResult`: the number of notifications delivered during the
+run, the ones that failed with their last error and attempt count, the number still pending, and when the oldest
+pending failure was recorded.
+
+Any process that saves the event keeps the stored pending notification unless it changed the notification itself.
+The repository reads the stored notification just before saving. DOM has no conditional update, so a save that
+interleaves with a delivery in between can still restore or drop a notification; the next check then delivers it again
+or, in the rare case of a dropped one, the failure remains visible on the Live event only.
 
 The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
 six-hour sliding window task. Run setup after upgrading to create the check. It is not a startup hook; availability

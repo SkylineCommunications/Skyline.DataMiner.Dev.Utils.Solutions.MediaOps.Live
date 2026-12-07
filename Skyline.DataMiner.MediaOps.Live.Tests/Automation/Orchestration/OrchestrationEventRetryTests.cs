@@ -1,4 +1,4 @@
-namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestration
+﻿namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestration
 {
 	using System;
 	using System.Collections.Generic;
@@ -226,7 +226,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
-		public void MissedInitialEvents_ProcessesEveryPageAndPersistsBeforeReportingFailures()
+		public void MissedInitialEvents_PlanUnavailable_KeepsEveryFailurePendingUntilTheCheckDeliversIt()
 		{
 			var simulation = new MediaOpsLiveSimulation();
 			var api = simulation.Api;
@@ -246,11 +246,204 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			planHelper.Setup(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()))
 				.Throws(new InvalidOperationException("Plan unavailable"));
 
-			var exception = Assert.ThrowsExactly<AggregateException>(() => new OrchestrationCleanup(repository).FailMissedInitialEvents(now, planHelper.Object));
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, planHelper.Object);
 
-			Assert.HasCount(101, exception.InnerExceptions);
 			Assert.IsTrue(events.All(e => repository.Read(e.ID).EventState == EventState.Failed));
+			var pending = events.Select(e => repository.Read(e.ID).PendingPlanNotification).ToList();
+			Assert.IsTrue(pending.All(x => x != null && x.Attempts == 1 && x.LastError == "Plan unavailable" && x.NextAttempt == now.AddMinutes(1)));
 			planHelper.Verify(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()), Times.Exactly(101));
+
+			planHelper.Reset();
+			var notifier = new PlanFailureNotifier(repository, planHelper.Object);
+			var result = notifier.DeliverDue(now.AddMinutes(1));
+
+			Assert.AreEqual(PlanFailureNotifier.DefaultBatchSize, result.Delivered);
+			Assert.AreEqual(101 - PlanFailureNotifier.DefaultBatchSize, result.Pending);
+			Assert.AreEqual(now, result.OldestPending);
+			Assert.IsEmpty(result.FailedDeliveries);
+			planHelper.Verify(x => x.UpdateJobState(It.Is<OrchestrationEvent>(e => e.EventState == EventState.Failed)), Times.Exactly(PlanFailureNotifier.DefaultBatchSize));
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_ReportsFailedDeliveriesAndBacksOffUntilPlanConfirms()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = DateTimeOffset.UtcNow;
+			var ev = SaveMissedEvent(api, repository, now);
+			var reporter = new FakePlanReporter { Result = PlanReportResult.Retry("Job is locked.") };
+
+			var result = api.Orchestration.FailMissedScheduledEvents(reporter);
+
+			Assert.AreEqual(EventState.Failed, repository.Read(ev.ID).EventState);
+			var failed = result.FailedDeliveries.Single();
+			Assert.AreEqual(ev.ID, failed.EventId);
+			Assert.AreEqual(1, failed.Attempts);
+			Assert.AreEqual("Job is locked.", failed.LastError);
+			Assert.AreEqual(1, result.Pending);
+			Assert.AreEqual(0, result.Delivered);
+
+			var notifier = new PlanFailureNotifier(repository, reporter);
+			Assert.AreEqual(0, notifier.DeliverDue(failed.NextAttempt.Value.AddSeconds(-1)).FailedDeliveries.Count, "Expected no attempt before the retry is due.");
+			notifier.DeliverDue(failed.NextAttempt.Value);
+			var second = repository.Read(ev.ID).PendingPlanNotification;
+			Assert.AreEqual(2, second.Attempts);
+			Assert.AreEqual(failed.NextAttempt.Value + TimeSpan.FromMinutes(2), second.NextAttempt);
+			Assert.AreEqual(failed.Occurrence, second.Occurrence);
+
+			reporter.Result = PlanReportResult.Delivered();
+			var delivered = new PlanFailureNotifier(repository, reporter).DeliverDue(second.NextAttempt.Value);
+
+			Assert.AreEqual(1, delivered.Delivered);
+			Assert.AreEqual(0, delivered.Pending);
+			Assert.IsNull(delivered.OldestPending);
+			Assert.IsNull(repository.Read(ev.ID).PendingPlanNotification);
+			Assert.AreEqual(3, reporter.Reported.Count(x => x == ev.ID));
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: false));
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_RetryDelayDoublesUpToOneHour()
+		{
+			Assert.AreEqual(TimeSpan.FromMinutes(1), PlanFailureNotifier.GetRetryDelay(1));
+			Assert.AreEqual(TimeSpan.FromMinutes(32), PlanFailureNotifier.GetRetryDelay(6));
+			Assert.AreEqual(TimeSpan.FromHours(1), PlanFailureNotifier.GetRetryDelay(7));
+			Assert.AreEqual(TimeSpan.FromHours(1), PlanFailureNotifier.GetRetryDelay(int.MaxValue));
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_OneUndeliverableFailure_DoesNotBlockTheOthers()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var broken = SaveMissedEvent(api, repository, now);
+			var healthy = SaveMissedEvent(api, repository, now);
+			var reporter = new FakePlanReporter { Throws = broken.ID };
+
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, reporter);
+
+			Assert.IsNull(repository.Read(healthy.ID).PendingPlanNotification);
+			var pending = repository.Read(broken.ID).PendingPlanNotification;
+			Assert.IsNotNull(pending);
+			StringAssert.Contains(pending.LastError, "Unknown job");
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_NotApplicableFailure_IsAcknowledged()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var ev = SaveMissedEvent(api, repository, now);
+			var reporter = new FakePlanReporter { Result = PlanReportResult.NotApplicable("MediaOps.PLAN is not installed.") };
+
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, reporter);
+
+			Assert.AreEqual(EventState.Failed, repository.Read(ev.ID).EventState);
+			Assert.IsNull(repository.Read(ev.ID).PendingPlanNotification);
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_FailureOfAnEventWithoutPlanJobState_IsNotKept()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var ev = SaveMissedEvent(api, repository, now, EventType.Other);
+			var reporter = new FakePlanReporter { Result = PlanReportResult.Retry("Plan unavailable") };
+
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, reporter);
+
+			Assert.AreEqual(EventState.Failed, repository.Read(ev.ID).EventState);
+			Assert.IsNull(repository.Read(ev.ID).PendingPlanNotification);
+			Assert.AreEqual(0, new PlanFailureNotifier(repository, reporter).DeliverDue(now.AddHours(1)).Pending);
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_FailureRecordedBeforeTheUpgrade_IsNotReportedAgain()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var ev = SaveEvent(api, out _);
+			MarkFailed(api, ev.ID, "The scheduled execution did not start.");
+			var reporter = new FakePlanReporter();
+
+			var result = new PlanFailureNotifier(repository, reporter).DeliverDue(DateTimeOffset.UtcNow);
+
+			Assert.AreEqual(0, result.Pending);
+			Assert.IsEmpty(reporter.Reported);
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_RetriedEvent_NoLongerReportsTheOldFailure()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = DateTimeOffset.UtcNow;
+			var ev = SaveMissedEvent(api, repository, now);
+			var unavailable = new FakePlanReporter { Result = PlanReportResult.Retry("Plan unavailable") };
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, unavailable);
+
+			api.Orchestration.RetryEvents([ev.ID], api.GetMediaOpsPlanHelper());
+			var reporter = new FakePlanReporter();
+			var result = new PlanFailureNotifier(repository, reporter).DeliverDue(now.AddHours(1));
+
+			Assert.AreEqual(EventState.Completed, repository.Read(ev.ID).EventState);
+			Assert.AreEqual(1, result.Delivered);
+			Assert.AreEqual(0, result.Pending);
+			Assert.IsEmpty(reporter.Reported);
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_StaleCopyOfTheEvent_NeitherDropsNorRestoresThePendingFailure()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var ev = SaveMissedEvent(api, repository, now);
+			var copyBeforeFailure = repository.Read(ev.ID);
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, new FakePlanReporter { Result = PlanReportResult.Retry("Plan unavailable") });
+			var copyWhilePending = repository.Read(ev.ID);
+
+			copyBeforeFailure.Name = "Renamed";
+			repository.CreateOrUpdate(copyBeforeFailure);
+			Assert.IsNotNull(repository.Read(ev.ID).PendingPlanNotification, "A copy read before the failure dropped the pending notification.");
+
+			new PlanFailureNotifier(repository, new FakePlanReporter()).DeliverDue(now.AddHours(1));
+			copyWhilePending.Name = "Renamed again";
+			repository.CreateOrUpdate(copyWhilePending);
+			Assert.IsNull(repository.Read(ev.ID).PendingPlanNotification, "A copy read while pending restored a delivered notification.");
+		}
+
+		[TestMethod]
+		public void MissedEventsCheck_NotificationOfAnEarlierFailure_DoesNotAcknowledgeANewerOne()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repository = new OrchestrationEventRepository(api);
+			var now = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
+			var ev = SaveMissedEvent(api, repository, now);
+			new OrchestrationCleanup(repository).FailMissedInitialEvents(now, new FakePlanReporter { Result = PlanReportResult.Retry("Plan unavailable") });
+			var earlier = repository.Read(ev.ID).PendingPlanNotification;
+			var current = repository.Read(ev.ID);
+			current.MarkPlanNotificationPending(now.AddMinutes(1));
+			repository.CreateOrUpdate(current);
+			var reporter = new FakePlanReporter();
+
+			var outcome = new PlanFailureNotifier(repository, reporter).Deliver(earlier, now.AddMinutes(2), out _);
+
+			Assert.AreEqual(PlanFailureNotifier.DeliveryOutcome.Skipped, outcome);
+			Assert.IsEmpty(reporter.Reported);
+			Assert.AreEqual(current.PendingPlanNotification.Occurrence, repository.Read(ev.ID).PendingPlanNotification.Occurrence);
 		}
 
 		[TestMethod]
@@ -604,6 +797,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			return ev;
 		}
 
+		private static OrchestrationEventConfiguration SaveMissedEvent(MediaOpsLiveApi api, OrchestrationEventRepository repository, DateTimeOffset now, EventType eventType = EventType.PrerollStart)
+		{
+			var ev = SaveEvent(api, out _);
+			ev.EventType = eventType;
+			ev.EventTime = now.AddMinutes(-10);
+			repository.CreateOrUpdate(ev);
+			return ev;
+		}
+
 		private static void MarkFailed(MediaOpsLiveApi api, Guid eventId, string failureInfo)
 		{
 			var ev = GetEvent(api, eventId);
@@ -632,6 +834,28 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 				.Count(data => data != null
 					&& data.TryGetValue(OrchestrationScriptConstants.ScriptInputRequestScriptInfoKey, out var input)
 					&& input.Contains(OrchestrationScriptInternalInput.ResumeMetadataKey) == resume);
+		}
+
+		private sealed class FakePlanReporter : IMediaOpsPlanHelper, IPlanFailureReporter
+		{
+			public PlanReportResult Result { get; set; } = PlanReportResult.Delivered();
+
+			public Guid? Throws { get; set; }
+
+			public List<Guid> Reported { get; } = new List<Guid>();
+
+			public void UpdateJobState(OrchestrationEvent orchestrationEvent) => throw new NotSupportedException();
+
+			public PlanReportResult ReportFailure(OrchestrationEvent orchestrationEvent)
+			{
+				Reported.Add(orchestrationEvent.ID);
+				if (orchestrationEvent.ID == Throws)
+				{
+					throw new InvalidOperationException("Unknown job.");
+				}
+
+				return Result;
+			}
 		}
 
 		private sealed class FailingScript : OrchestrationScript

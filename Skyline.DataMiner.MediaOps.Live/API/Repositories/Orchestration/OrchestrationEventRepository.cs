@@ -5,18 +5,32 @@
 	using System.Collections.Generic;
 	using System.Linq;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
+	using Skyline.DataMiner.Net.Apps.Sections.SectionDefinitions;
+	using Skyline.DataMiner.Net.Sections;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Tools;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Extensions;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 	using SLDataGateway.API.Types.Querying;
 	using Comparer = Skyline.DataMiner.Net.Messages.SLDataGateway.Comparer;
 
 	internal class OrchestrationEventRepository : Repository<OrchestrationEvent>
 	{
+		private static readonly FieldDescriptorID[] PlanNotificationFields =
+		{
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError,
+		};
+
 		private readonly NodePhasesRepository _nodePhasesRepository;
+		private bool? _canStorePlanNotifications;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEventRepository"/> class.
@@ -147,9 +161,124 @@
 			return result;
 		}
 
+		/// <summary>
+		/// Reads the events with a failure notification for MediaOps.PLAN that is not yet delivered.
+		/// </summary>
+		internal IEnumerable<OrchestrationEvent> GetEventsWithPendingPlanNotification()
+		{
+			FilterElement<DomInstance> filter = DomInstanceExposers.DomDefinitionId.Equal(SlcOrchestrationIds.Definitions.OrchestrationEvent.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated).GreaterThanOrEqual(DateTime.MinValue));
+
+			return ReadDom(filter).Where(x => x.PendingPlanNotification != null);
+		}
+
+		/// <summary>
+		/// Gets a value indicating whether the installed DOM module can store failure notifications for MediaOps.PLAN.
+		/// Saving an unknown field would make the failure itself fail to save, so this is checked before recording one.
+		/// </summary>
+		internal bool CanStorePlanNotifications()
+		{
+			if (_canStorePlanNotifications.HasValue)
+			{
+				return _canStorePlanNotifications.Value;
+			}
+
+			SectionDefinition section = Helper.SectionDefinitions
+				.Read(SectionDefinitionExposers.ID.Equal(SlcOrchestrationIds.Sections.OrchestrationEventInfo.Id))
+				.FirstOrDefault();
+
+			bool canStore = section != null && PlanNotificationFields.All(field => section.GetAllFieldDescriptors().Any(x => x.ID.Equals(field)));
+			_canStorePlanNotifications = canStore;
+			return canStore;
+		}
+
+		public override OrchestrationEvent Update(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			return CreateOrUpdate(new[] { instance }).Single();
+		}
+
+		public override IReadOnlyCollection<OrchestrationEvent> CreateOrUpdate(IEnumerable<OrchestrationEvent> instances)
+		{
+			if (instances == null)
+			{
+				throw new ArgumentNullException(nameof(instances));
+			}
+
+			ICollection<OrchestrationEvent> collection = instances.AsCollection();
+			KeepStoredPlanNotifications(collection);
+
+			IReadOnlyCollection<OrchestrationEvent> saved = base.CreateOrUpdate(collection);
+			AcceptPlanNotificationChanges(collection);
+			return saved;
+		}
+
+		protected internal override void UpdateWithoutValidation(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			CreateOrUpdateWithoutValidation(new[] { instance });
+		}
+
+		protected internal override void CreateOrUpdateWithoutValidation(IEnumerable<OrchestrationEvent> instances)
+		{
+			if (instances == null)
+			{
+				throw new ArgumentNullException(nameof(instances));
+			}
+
+			ICollection<OrchestrationEvent> collection = instances.AsCollection();
+			KeepStoredPlanNotifications(collection);
+
+			base.CreateOrUpdateWithoutValidation(collection);
+			AcceptPlanNotificationChanges(collection);
+		}
+
 		protected internal override OrchestrationEvent CreateInstance(DomInstance domInstance)
 		{
 			return new OrchestrationEvent(domInstance);
+		}
+
+		// Events are saved as a whole, also by writers that loaded them before a failure notification was recorded or delivered.
+		// Unless a writer changed the notification itself, the stored one is kept. This narrows, but does not close, the window
+		// between this read and the write.
+		private void KeepStoredPlanNotifications(ICollection<OrchestrationEvent> instances)
+		{
+			List<OrchestrationEvent> unchanged = instances.Where(x => !x.HasPlanNotificationChanges && x.ID != Guid.Empty).ToList();
+			if (unchanged.Count == 0)
+			{
+				return;
+			}
+
+			Dictionary<Guid, OrchestrationEvent> stored = FilterQueryExecutor.RetrieveFilteredItems(
+					unchanged.Select(x => x.ID).Distinct().ToList(),
+					id => DomInstanceExposers.Id.Equal(id),
+					x => ReadDom(x))
+				.GroupBy(x => x.ID)
+				.ToDictionary(x => x.Key, x => x.First());
+
+			foreach (OrchestrationEvent instance in unchanged)
+			{
+				if (stored.TryGetValue(instance.ID, out OrchestrationEvent current))
+				{
+					instance.KeepStoredPlanNotification(current);
+				}
+			}
+		}
+
+		private static void AcceptPlanNotificationChanges(IEnumerable<OrchestrationEvent> instances)
+		{
+			foreach (OrchestrationEvent instance in instances)
+			{
+				instance.AcceptPlanNotificationChanges();
+			}
 		}
 
 		protected override void ValidateBeforeSave(ICollection<OrchestrationEvent> instances)

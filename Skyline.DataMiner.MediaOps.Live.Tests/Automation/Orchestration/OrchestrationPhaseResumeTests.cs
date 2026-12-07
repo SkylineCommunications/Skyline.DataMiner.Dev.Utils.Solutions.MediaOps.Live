@@ -1,4 +1,4 @@
-namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestration
+﻿namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestration
 {
 	using System;
 	using System.Collections.Generic;
@@ -399,7 +399,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		}
 
 		[TestMethod]
-		public void OrchestrationPhaseResume_PlanNotificationFails_KeepsTheMissedResumeFailure()
+		public void OrchestrationPhaseResume_PlanNotificationFails_KeepsTheMissedResumeFailurePendingForTheCheck()
 		{
 			var simulation = new MediaOpsLiveSimulation();
 			var api = simulation.Api;
@@ -413,12 +413,20 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			planHelper.Setup(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()))
 				.Throws(new InvalidOperationException("Plan unavailable"));
 
-			var exception = Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.SyncCurrentSlidingWindow(planHelper.Object));
+			api.Orchestration.SyncCurrentSlidingWindow(planHelper.Object);
 
-			Assert.AreEqual("Plan unavailable", exception.Message);
 			Assert.AreEqual(EventState.Failed, GetEvent(api, ev.ID).EventState);
 			StringAssert.Contains(GetEvent(api, ev.ID).FailureInfo, "did not run");
 			Assert.IsEmpty(api.Orchestration.NodePhases.GetPendingResumes(ev.ID));
+			var repository = new Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration.OrchestrationEventRepository(api);
+			Assert.AreEqual("Plan unavailable", repository.Read(ev.ID).PendingPlanNotification.LastError);
+
+			planHelper.Reset();
+			var result = new Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling.PlanFailureNotifier(repository, planHelper.Object)
+				.DeliverDue(DateTimeOffset.UtcNow.AddMinutes(2));
+
+			Assert.AreEqual(0, result.Pending);
+			planHelper.Verify(x => x.UpdateJobState(It.Is<OrchestrationEvent>(e => e.ID == ev.ID && e.EventState == EventState.Failed)), Times.Once);
 		}
 
 		[TestMethod]
