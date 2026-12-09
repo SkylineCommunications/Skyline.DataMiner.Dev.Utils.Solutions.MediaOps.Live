@@ -375,9 +375,10 @@
 			var api = simulation.Api;
 			var ev = SaveEventWithNodeScript(api);
 			SetEventState(api, ev.ID, EventState.Configuring);
-			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-2));
+			var checkTime = DateTimeOffset.UtcNow.AddMinutes(10);
+			SuspendNode(simulation, ev, checkTime.AddMinutes(-2));
 
-			api.Orchestration.SyncCurrentSlidingWindow(api.GetMediaOpsPlanHelper());
+			api.Orchestration.SyncCurrentSlidingWindow(checkTime, api.GetMediaOpsPlanHelper());
 
 			Assert.AreEqual(EventState.Configuring, GetEvent(api, ev.ID).EventState);
 			Assert.HasCount(1, GetResumeTasks(simulation));
@@ -408,6 +409,7 @@
 			ev.InternalSetState(EventState.Configuring);
 			new Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration.OrchestrationEventRepository(api).CreateOrUpdate(ev);
 			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-10));
+			var staleWriter = GetEvent(api, ev.ID);
 
 			var planHelper = new Mock<IMediaOpsPlanHelper>();
 			planHelper.Setup(x => x.UpdateJobState(It.IsAny<OrchestrationEvent>()))
@@ -419,6 +421,8 @@
 			StringAssert.Contains(GetEvent(api, ev.ID).FailureInfo, "did not run");
 			Assert.IsEmpty(api.Orchestration.NodePhases.GetPendingResumes(ev.ID));
 			var repository = new Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration.OrchestrationEventRepository(api);
+			Assert.ThrowsExactly<InvalidOperationException>(() => repository.CreateOrUpdate(staleWriter));
+			Assert.AreEqual(EventState.Failed, repository.Read(ev.ID).EventState);
 			Assert.AreEqual("Plan unavailable", repository.Read(ev.ID).PendingPlanNotification.LastError);
 
 			planHelper.Reset();

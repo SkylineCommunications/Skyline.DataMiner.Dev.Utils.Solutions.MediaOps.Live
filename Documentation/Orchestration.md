@@ -145,14 +145,21 @@ The sliding window synchronization with a Plan helper marks an event as Failed w
 than five minutes after its scheduled time. The failure message indicates that an Agent outage or delayed execution
 may be responsible; it does not assert that an outage occurred. The event is not automatically retried.
 
-The detector rechecks the event state and scheduled time before saving, but this is not an atomic claim. A concurrent
-execution, retry, or configuration change can race the detector, including after a Lock Manager restart. The current
-Lock Manager loses its locks on restart. The Live event remains the authoritative failure record.
+The one-minute check also finds interrupted executions: a `Configuring` event must have been unchanged for more
+than five minutes, have no pending node or global resume, and have no execution owner. A waiting node with a
+future resume is left alone. An overdue resume is failed before its scheduler reference is cleared.
+To run the same check manually, execute `ORC-AS-SlidingWindowScheduler` with `Mode` set to `missed-events`.
+
+The detector and execution use the same event lease on `MOL Lock Manager`. Execution saves `Configuring` before
+running scripts or connections, and saves the outcome before releasing ownership. After a crash the check waits for
+the owner's lease to expire (one hour or the configured timeout, whichever is longer, plus one minute).
+The Lock Manager is not a fencing service: a restart loses leases, and an execution that outlives its lease is
+not protected. Verify the actual outcome before manually retrying an interrupted event.
 
 #### Reporting missed failures to MediaOps.PLAN
 
 A missed initial event, a late scheduled execution, and a missed resume save the failure together with a pending
-notification for MediaOps.PLAN on the event. Delivery is attempted right away; when MediaOps.PLAN does not confirm it,
+notification for MediaOps.PLAN on the event, as does an interrupted execution. When MediaOps.PLAN does not confirm delivery,
 the notification stays pending on the event and the one-minute check (`FailMissedScheduledEvents`) delivers it again.
 This survives a crash of the script or a DataMiner Agent restart between saving the failure and notifying MediaOps.PLAN.
 
@@ -162,21 +169,24 @@ This survives a crash of the script or a DataMiner Agent restart between saving 
   confirmation is saved, the failure is delivered again, which MediaOps.PLAN handles as an update of the same error.
 - Each delivery reports the current failure of the event, so a retry can't overwrite a newer error.
 - Failed deliveries are retried after 1 minute, doubling up to once per hour. They are never discarded.
-- A run delivers at most 50 notifications, the ones that have been due longest first.
-- An event that is retried no longer reports the earlier failure: its retry reports its own result.
+- Each check attempts at most 50 deliveries, including newly discovered failures, oldest due first.
+- A retry keeps its pending notification while `Configuring`. Once the retry finishes, the check reports its current
+  terminal result (success or failure) until PLAN confirms it; it does not send the obsolete failure.
 - Events of type `Other` have no MediaOps.PLAN job state and don't keep a pending notification.
-- Failures recorded before upgrading aren't reported again. Until setup is run after upgrading, the event can't store
-  the notification, and delivery of a new failure is attempted once, as before.
-- A notification whose MediaOps.PLAN job can't be found stays pending. Retry the event, or delete it, to resolve it.
+- Failures recorded before upgrading aren't backfilled. If the required fields are missing, the check reports a
+  setup error and leaves the missed occurrence discoverable instead of recording a failure it cannot deliver.
+- A notification whose MediaOps.PLAN job can't be found stays pending. Restore the job or correct its reference
+  so that the next delivery can succeed.
 
 `FailMissedScheduledEvents` returns a `MissedOrchestrationCheckResult`: the number of notifications delivered during the
 run, the ones that failed with their last error and attempt count, the number still pending, and when the oldest
 pending failure was recorded.
 
-Any process that saves the event keeps the stored pending notification unless it changed the notification itself.
-The repository reads the stored notification just before saving. DOM has no conditional update, so a save that
-interleaves with a delivery in between can still restore or drop a notification; the next check then delivers it again
-or, in the rare case of a dropped one, the failure remains visible on the Live event only.
+DevPack writers compare the stored lifecycle and preserve the stored notification under a separate, short event-write
+lease. A stale writer that would overwrite a different lifecycle must reload before saving. Acknowledgment edits the
+current event only if the occurrence and the reported outcome still match. Direct DOM writes and older DevPacks do
+not participate in this protocol; upgrade all writers together. Scripts compiled against the original `void`
+check can use the updated library without recompilation.
 
 The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
 six-hour sliding window task. Run setup after upgrading to create the check. It is not a startup hook; availability
@@ -239,7 +249,8 @@ api.Orchestration.RetryEventsInBackground(new List<Guid> { orchestrationEvent.ID
 - The events are saved as 'Configuring' right away, and the `ORC-AS-EventRetry` script is launched as a deferred task to run them. Read the events to follow their state.
 - Because the events are 'Configuring' as soon as the call returns, a second retry before they ended throws an `InvalidOperationException`.
   Two calls for the same event at the very same moment can still both pass this check.
-- When the script can't be launched, the events get their previous state back. When it is launched but never runs, for example because it isn't installed, the events stay 'Configuring'.
+- When the script can't be launched, the events get their previous state back. When it is launched but never runs,
+  the missed-events check detects the abandoned `Configuring` event.
 
 ## Orchestration Configurations
 

@@ -13,7 +13,7 @@
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Tools;
-	using Skyline.DataMiner.Solutions.MediaOps.Live.Extensions;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 	using SLDataGateway.API.Types.Querying;
 	using Comparer = Skyline.DataMiner.Net.Messages.SLDataGateway.Comparer;
@@ -30,7 +30,8 @@
 		};
 
 		private readonly NodePhasesRepository _nodePhasesRepository;
-		private bool? _canStorePlanNotifications;
+		private readonly MediaOpsLiveApi _api;
+		private bool _canStorePlanNotifications;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEventRepository"/> class.
@@ -39,11 +40,23 @@
 		internal OrchestrationEventRepository(MediaOpsLiveApi api) : base(api, api.SlcOrchestrationHelper)
 		{
 			_nodePhasesRepository = new NodePhasesRepository(api);
+			_api = api;
 		}
 
 		protected internal override DomDefinitionId DomDefinition => OrchestrationEvent.DomDefinition;
 
 		internal NodePhasesRepository NodePhases => _nodePhasesRepository;
+
+		internal bool TryOwnExecution(Guid id, TimeSpan timeout, out PhaseExecutionGuard guard, TimeSpan? wait = null)
+			=> PhaseExecutionGuard.TryAcquireEvent(Connection, timeout, message => _api.Logger?.Warning(message), id, "OrchestrationExecution", out guard, wait);
+
+		internal IEnumerable<OrchestrationEvent> GetInterruptedCandidates(DateTimeOffset cutoff)
+		{
+			var filter = DomInstanceExposers.DomDefinitionId.Equal(DomDefinition.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventState).Equal((int)EventState.Configuring))
+				.AND(DomInstanceExposers.LastModified.LessThan(cutoff.UtcDateTime));
+			return ReadDomPaged(filter, 100).SelectMany(page => page);
+		}
 
 		internal IEnumerable<OrchestrationEvent> GetOrchestrationEventsInTimeRange(DateTime start, DateTime end)
 		{
@@ -178,9 +191,9 @@
 		/// </summary>
 		internal bool CanStorePlanNotifications()
 		{
-			if (_canStorePlanNotifications.HasValue)
+			if (_canStorePlanNotifications)
 			{
-				return _canStorePlanNotifications.Value;
+				return true;
 			}
 
 			SectionDefinition section = Helper.SectionDefinitions
@@ -209,12 +222,7 @@
 				throw new ArgumentNullException(nameof(instances));
 			}
 
-			ICollection<OrchestrationEvent> collection = instances.AsCollection();
-			KeepStoredPlanNotifications(collection);
-
-			IReadOnlyCollection<OrchestrationEvent> saved = base.CreateOrUpdate(collection);
-			AcceptPlanNotificationChanges(collection);
-			return saved;
+			return instances.Select(SaveEvent).ToList();
 		}
 
 		protected internal override void UpdateWithoutValidation(OrchestrationEvent instance)
@@ -234,11 +242,7 @@
 				throw new ArgumentNullException(nameof(instances));
 			}
 
-			ICollection<OrchestrationEvent> collection = instances.AsCollection();
-			KeepStoredPlanNotifications(collection);
-
-			base.CreateOrUpdateWithoutValidation(collection);
-			AcceptPlanNotificationChanges(collection);
+			CreateOrUpdate(instances);
 		}
 
 		protected internal override OrchestrationEvent CreateInstance(DomInstance domInstance)
@@ -246,39 +250,40 @@
 			return new OrchestrationEvent(domInstance);
 		}
 
-		// Events are saved as a whole, also by writers that loaded them before a failure notification was recorded or delivered.
-		// Unless a writer changed the notification itself, the stored one is kept. This narrows, but does not close, the window
-		// between this read and the write.
-		private void KeepStoredPlanNotifications(ICollection<OrchestrationEvent> instances)
+		internal OrchestrationEvent UpdateIf(Guid id, Func<OrchestrationEvent, bool> change)
 		{
-			List<OrchestrationEvent> unchanged = instances.Where(x => !x.HasPlanNotificationChanges && x.ID != Guid.Empty).ToList();
-			if (unchanged.Count == 0)
+			using (AcquireWrite(id))
 			{
-				return;
-			}
-
-			Dictionary<Guid, OrchestrationEvent> stored = FilterQueryExecutor.RetrieveFilteredItems(
-					unchanged.Select(x => x.ID).Distinct().ToList(),
-					id => DomInstanceExposers.Id.Equal(id),
-					x => ReadDom(x))
-				.GroupBy(x => x.ID)
-				.ToDictionary(x => x.Key, x => x.First());
-
-			foreach (OrchestrationEvent instance in unchanged)
-			{
-				if (stored.TryGetValue(instance.ID, out OrchestrationEvent current))
-				{
-					instance.KeepStoredPlanNotification(current);
-				}
+				var current = Read(id);
+				return current != null && change(current) ? Persist(current) : null;
 			}
 		}
 
-		private static void AcceptPlanNotificationChanges(IEnumerable<OrchestrationEvent> instances)
+		private OrchestrationEvent SaveEvent(OrchestrationEvent instance)
 		{
-			foreach (OrchestrationEvent instance in instances)
+			using (AcquireWrite(instance.ID))
 			{
-				instance.AcceptPlanNotificationChanges();
+				instance.PrepareForSave(Read(instance.ID));
+				return Persist(instance);
 			}
+		}
+
+		private OrchestrationEvent Persist(OrchestrationEvent instance)
+		{
+			var saved = base.CreateOrUpdate(new[] { instance }).Single();
+			instance.AcceptChanges();
+			return saved;
+		}
+
+		// DOM writes replace the whole event. Read, compare and persist under one short, cluster-wide lease.
+		private PhaseExecutionGuard AcquireWrite(Guid id)
+		{
+			if (!PhaseExecutionGuard.TryAcquireEvent(Connection, TimeSpan.FromMinutes(1), message => _api.Logger?.Warning(message), id, "OrchestrationWrite", out var guard, TimeSpan.FromSeconds(10)))
+			{
+				throw new InvalidOperationException($"Event '{id}' is being saved by another writer. Reload and retry.");
+			}
+
+			return guard;
 		}
 
 		protected override void ValidateBeforeSave(ICollection<OrchestrationEvent> instances)

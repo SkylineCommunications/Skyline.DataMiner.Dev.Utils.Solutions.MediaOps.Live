@@ -1660,7 +1660,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Mediation.InterApp.Messages
 }
 namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 {
-    public class OrchestrationHelper
+    public abstract class MissedOrchestrationChecker
+    {
+        public void FailMissedScheduledEvents(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
+    }
+    public class OrchestrationHelper : Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.MissedOrchestrationChecker
     {
         public Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper.OrchestrationScriptInfoHelper Scripts { get; }
         public void DeleteJob(Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJob job) { }
@@ -1677,7 +1681,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
         public void ExecuteEventsNowInBackground(System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationEvent> orchestrationEvents) { }
         public void ExecuteEventsNowInBackground(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds) { }
         public void ExecuteScheduledEvents(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds, System.DateTimeOffset scheduledTime, Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper, Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationSettings settings = null) { }
-        public Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.MissedOrchestrationCheckResult FailMissedScheduledEvents(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
+        public new Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.MissedOrchestrationCheckResult FailMissedScheduledEvents(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJobConfiguration> GetAllJobConfigurations() { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJob> GetAllJobs() { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationEvent> GetAllOrchestrationEventsInTimeRange(System.DateTime start, System.DateTime end) { }

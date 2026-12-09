@@ -75,6 +75,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 			}
 
 			List<PendingPlanNotification> due = _repository.GetEventsWithPendingPlanNotification()
+				.Where(x => x.EventState == EventState.Failed || x.EventState == EventState.Completed)
 				.Select(x => x.PendingPlanNotification)
 				.Where(x => (x.NextAttempt ?? DateTimeOffset.MinValue) <= now)
 				.OrderBy(x => x.NextAttempt ?? DateTimeOffset.MinValue)
@@ -130,22 +131,29 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 
 			try
 			{
+				// Order delivery with the executing retry's normal PLAN update; an older in-flight call
+				// must not arrive after a newer result has already been confirmed and cleared.
+				if (!_repository.TryOwnExecution(observed.EventId, TimeSpan.FromMinutes(1), out var guard))
+				{
+					return DeliveryOutcome.Skipped;
+				}
+
+				using var ownership = guard;
 				OrchestrationEvent current = _repository.Read(observed.EventId);
 				if (current?.PendingPlanNotification?.Occurrence != observed.Occurrence)
 				{
 					return DeliveryOutcome.Skipped;
 				}
 
-				// A retried event reports its own outcome; the failure it replaced no longer needs delivery.
-				if (current.EventState != EventState.Failed)
+				if (current.EventState != EventState.Failed && current.EventState != EventState.Completed)
 				{
-					return TryAcknowledge(observed) ? DeliveryOutcome.Acknowledged : DeliveryOutcome.Skipped;
+					return DeliveryOutcome.Skipped;
 				}
 
 				PlanReportResult result = Report(current);
 				if (result.Outcome != PlanReportOutcome.Retry)
 				{
-					return TryAcknowledge(observed) ? DeliveryOutcome.Acknowledged : DeliveryOutcome.Skipped;
+					return TryAcknowledge(observed, current) ? DeliveryOutcome.Acknowledged : DeliveryOutcome.Skipped;
 				}
 
 				error = result.Message;
@@ -159,9 +167,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 			{
 				remaining = TryRecordFailedAttempt(observed, now, error);
 			}
-			catch (Exception)
+			catch (Exception persistenceError)
 			{
-				// The notification stays pending as it was stored, so it's attempted again on the next run.
+				// Keep the stored marker intact, but report both errors to the operator.
+				remaining = new PendingPlanNotification(observed.EventId, observed.Occurrence, observed.Created, observed.NextAttempt, observed.Attempts,
+					$"{error} (Could not save the delivery attempt: {persistenceError.Message})");
 			}
 
 			return DeliveryOutcome.Failed;
@@ -188,31 +198,34 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 
 		// Delivery is at least once: when this run stops between the delivery and this write, the failure is delivered again,
 		// which MediaOps.PLAN handles as an update of the same error.
-		private bool TryAcknowledge(PendingPlanNotification observed)
+		private bool TryAcknowledge(PendingPlanNotification observed, OrchestrationEvent reported)
 		{
-			OrchestrationEvent current = _repository.Read(observed.EventId);
-			if (current?.PendingPlanNotification?.Occurrence != observed.Occurrence)
+			return _repository.UpdateIf(observed.EventId, current =>
 			{
-				return false;
-			}
+				if (current.PendingPlanNotification?.Occurrence != observed.Occurrence ||
+					current.EventState != reported.EventState || current.FailureInfo != reported.FailureInfo)
+				{
+					return false;
+				}
 
-			current.ClearPlanNotification();
-			_repository.CreateOrUpdate(current);
-			return true;
+				current.ClearPlanNotification();
+				return true;
+			}) != null;
 		}
 
 		private PendingPlanNotification TryRecordFailedAttempt(PendingPlanNotification observed, DateTimeOffset now, string error)
 		{
-			OrchestrationEvent current = _repository.Read(observed.EventId);
-			PendingPlanNotification pending = current?.PendingPlanNotification;
-			if (pending?.Occurrence != observed.Occurrence)
+			return _repository.UpdateIf(observed.EventId, current =>
 			{
-				return null;
-			}
+				var pending = current.PendingPlanNotification;
+				if (pending?.Occurrence != observed.Occurrence)
+				{
+					return false;
+				}
 
-			current.RecordPlanNotificationAttempt(now + GetRetryDelay(pending.Attempts + 1), error);
-			_repository.CreateOrUpdate(current);
-			return current.PendingPlanNotification;
+				current.RecordPlanNotificationAttempt(now + GetRetryDelay(pending.Attempts + 1), error);
+				return true;
+			})?.PendingPlanNotification;
 		}
 	}
 }

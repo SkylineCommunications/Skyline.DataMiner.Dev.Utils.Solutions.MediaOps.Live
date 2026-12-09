@@ -79,6 +79,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tools
 		}
 
 		internal static bool TryAcquireEvent(IConnection connection, TimeSpan timeout, Action<string> log, Guid eventId, out PhaseExecutionGuard guard)
+			=> TryAcquireEvent(connection, timeout, log, eventId, "OrchestrationEvents", out guard);
+
+		internal static bool TryAcquireEvent(IConnection connection, TimeSpan timeout, Action<string> log, Guid eventId, string operation, out PhaseExecutionGuard guard, TimeSpan? wait = null)
 		{
 			if (eventId == Guid.Empty)
 			{
@@ -87,9 +90,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tools
 
 			IPhaseLocks locks = connection is ISimulatedConnection
 				? InMemoryLocks
-				: (IPhaseLocks)new LockManagerPhaseLocks(connection);
+				: (IPhaseLocks)new LockManagerPhaseLocks(connection, wait);
 			TimeSpan lease = (timeout > TimeSpan.Zero ? timeout : TimeSpan.Zero) + LeaseMargin;
-			return TryAcquire(locks, $"MediaOpsLive.OrchestrationEvents.{eventId:N}", lease, out guard, ReleaseMargin, log);
+			return TryAcquire(locks, $"MediaOpsLive.{operation}.{eventId:N}", lease, out guard, ReleaseMargin, log);
 		}
 
 		/// <param name="locks">The locks to take the lock on. Disposed with the guard, or immediately when the lock is not granted.</param>
@@ -210,9 +213,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tools
 			private static readonly string Unreachable = $"Unable to reach the Lock Manager element '{LockManagerElementName}', which is needed to coordinate orchestration";
 
 			private readonly SkylineLockManagerConnectorApi _api;
+			private readonly TimeSpan? _wait;
 
-			public LockManagerPhaseLocks(IConnection connection)
+			public LockManagerPhaseLocks(IConnection connection, TimeSpan? wait = null)
 			{
+				_wait = wait;
 				if (connection == null)
 				{
 					throw new InvalidOperationException($"{Unreachable}: the script has no connection with DataMiner.");
@@ -234,14 +239,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tools
 
 				try
 				{
-					// Without a maximum waiting time, the Lock Manager answers immediately whether the lock was granted.
 					result = _api.LockObject(new LockObjectRequest
 					{
 						ObjectId = lockId,
 						ObjectDescription = "MediaOps Live orchestration",
 						ContextInfo = owner,
 						AutoUnlockTimeSpan = lease,
-					});
+					}, _wait);
 				}
 				catch (Exception e)
 				{

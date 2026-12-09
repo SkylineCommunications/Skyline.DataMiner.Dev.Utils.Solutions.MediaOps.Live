@@ -84,7 +84,7 @@ public class MediaOps_LiveApi_Tests_OrchestrationEvent
 	{
 		var simulation = new MediaOpsLiveSimulation();
 		var connection = new ConnectionInterceptor(simulation.Dms.CreateConnection());
-		var api = new MediaOpsLiveApi(connection);
+		var api = simulation.Api;
 
 		const string eventName = "Paged Test Event";
 
@@ -101,9 +101,10 @@ public class MediaOps_LiveApi_Tests_OrchestrationEvent
 
 		api.Orchestration.SaveOrchestrationJob(job);
 
+		var measured = new MediaOpsLiveApi(connection);
 		using (var metrics = new ConnectionMetrics(connection))
 		{
-			var firstPage = api.Orchestration.ReadEventsPaged(OrchestrationEventExposers.Name.Equal(eventName), pageSize: 2).First();
+			var firstPage = measured.Orchestration.ReadEventsPaged(OrchestrationEventExposers.Name.Equal(eventName), pageSize: 2).First();
 
 			Assert.HasCount(2, firstPage);
 			Assert.IsTrue(firstPage.HasNextPage);
@@ -126,7 +127,7 @@ public class MediaOps_LiveApi_Tests_OrchestrationEvent
 	{
 		var simulation = new MediaOpsLiveSimulation();
 		var connection = new ConnectionInterceptor(simulation.Dms.CreateConnection());
-		var api = new MediaOpsLiveApi(connection);
+		var api = simulation.Api;
 		var repository = new OrchestrationEventRepository(api);
 		var cutoff = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.Zero);
 		var cases = new[]
@@ -176,6 +177,7 @@ public class MediaOps_LiveApi_Tests_OrchestrationEvent
 		otherEvent.InternalSetState(EventState.Confirmed);
 		repository.CreateOrUpdate(otherEvent);
 
+		repository = new OrchestrationEventRepository(new MediaOpsLiveApi(connection));
 		using (var metrics = new ConnectionMetrics(connection))
 		{
 			var firstPage = repository.GetOverdueConfirmedCandidates(cutoff, 2).First();

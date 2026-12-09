@@ -50,7 +50,7 @@
 		{
 			if (planHelper != null)
 			{
-				_orchestrationCleanup.FailMissedInitialEvents(WindowBaseTime, planHelper);
+				_orchestrationCleanup.FailMissedInitialEvents(WindowBaseTime, planHelper, deferDelivery: true);
 			}
 
 			_orchestrationCleanup.CleanupSchedulerTasksBeforeTime(WindowStartTime);
@@ -58,7 +58,9 @@
 			// A missed resume is not kept until it falls before the window: its event would stay in Configuring all that time.
 			if (planHelper != null)
 			{
-				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper);
+				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper, deferDelivery: true);
+				_orchestrationCleanup.FailInterruptedExecutions(WindowBaseTime);
+				new PlanFailureNotifier(_repository, planHelper).DeliverDue(WindowBaseTime);
 			}
 
 			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime);

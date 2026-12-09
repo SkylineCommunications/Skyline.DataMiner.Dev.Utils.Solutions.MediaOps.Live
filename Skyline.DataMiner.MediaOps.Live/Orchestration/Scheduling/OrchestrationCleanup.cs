@@ -78,7 +78,7 @@
 		/// <summary>
 		/// Fails confirmed events that are still overdue after the scheduler and script startup grace period.
 		/// </summary>
-		internal void FailMissedInitialEvents(DateTimeOffset now, IMediaOpsPlanHelper planHelper, PlanFailureNotifier notifier = null)
+		internal void FailMissedInitialEvents(DateTimeOffset now, IMediaOpsPlanHelper planHelper, bool deferDelivery = false)
 		{
 			if (planHelper == null)
 			{
@@ -90,29 +90,21 @@
 			List<OrchestrationEvent> candidates = _repository.GetOverdueConfirmedCandidates(cutoff, 100)
 				.SelectMany(page => page)
 				.ToList();
-			FailMissedInitialEvents(candidates, cutoff, planHelper, notifier);
+			FailMissedInitialEvents(candidates, cutoff, planHelper, deferDelivery);
 		}
 
-		internal void FailMissedInitialEvents(IEnumerable<OrchestrationEvent> candidates, DateTimeOffset cutoff, IMediaOpsPlanHelper planHelper, PlanFailureNotifier notifier = null)
+		internal void FailMissedInitialEvents(IEnumerable<OrchestrationEvent> candidates, DateTimeOffset cutoff, IMediaOpsPlanHelper planHelper, bool deferDelivery = false)
 		{
 			DateTimeOffset now = cutoff + MissedInitialEventGrace;
-			notifier = notifier ?? new PlanFailureNotifier(_repository, planHelper);
-			var notificationErrors = new List<Exception>();
-
+			bool recorded = false;
 			foreach (OrchestrationEvent candidate in candidates)
 			{
-				OrchestrationEvent failed = FailMissedInitialEvent(candidate, cutoff, now);
-				if (failed == null)
-				{
-					continue;
-				}
-
-				NotifyPlan(failed, now, notifier, planHelper, notificationErrors);
+				recorded |= FailMissedInitialEvent(candidate, cutoff, now)?.PendingPlanNotification != null;
 			}
 
-			if (notificationErrors.Count > 0)
+			if (recorded && !deferDelivery)
 			{
-				throw new AggregateException("One or more missed orchestration events could not be reported to MediaOps.PLAN.", notificationErrors);
+				new PlanFailureNotifier(_repository, planHelper).DeliverDue(now);
 			}
 		}
 
@@ -123,17 +115,52 @@
 
 		internal OrchestrationEvent FailMissedInitialEvent(OrchestrationEvent candidate, DateTimeOffset cutoff, DateTimeOffset now)
 		{
-			OrchestrationEvent current = _repository.Read(candidate.ID);
-			if (current == null || current.EventState != EventState.Confirmed || !current.EventTime.HasValue || current.EventTime != candidate.EventTime || current.EventTime >= cutoff)
+			if (!_repository.TryOwnExecution(candidate.ID, TimeSpan.FromMinutes(1), out var guard))
 			{
 				return null;
 			}
 
-			current.InternalSetState(EventState.Failed);
-			current.AppendFailureInfo($"The orchestration event scheduled for {current.EventTime:u} was still Confirmed after five minutes. A DataMiner Agent outage or delayed execution may have prevented it from starting; verify the cause before retrying.");
-			MarkPlanNotificationPending(current, now);
-			_repository.CreateOrUpdate(current);
-			return current;
+			using var ownership = guard;
+			return _repository.UpdateIf(candidate.ID, current =>
+			{
+				if (current.EventState != EventState.Confirmed || !current.EventTime.HasValue || current.EventTime != candidate.EventTime || current.EventTime >= cutoff)
+				{
+					return false;
+				}
+
+				current.InternalSetState(EventState.Failed);
+				current.AppendFailureInfo($"The orchestration event scheduled for {current.EventTime:u} was still Confirmed after five minutes. A DataMiner Agent outage or delayed execution may have prevented it from starting; verify the cause before retrying.");
+				MarkPlanNotificationPending(current, now);
+				return true;
+			});
+		}
+
+		internal void FailInterruptedExecutions(DateTimeOffset now)
+		{
+			var cutoff = now - MissedInitialEventGrace;
+			foreach (var candidate in _repository.GetInterruptedCandidates(cutoff).ToList())
+			{
+				if (!_repository.TryOwnExecution(candidate.ID, TimeSpan.FromMinutes(1), out var guard))
+				{
+					continue;
+				}
+
+				using (guard)
+				{
+					_repository.UpdateIf(candidate.ID, current =>
+					{
+						if (current.EventState != EventState.Configuring || current.LastModified >= cutoff || _repository.NodePhases.GetPendingResumes(candidate.ID).Count != 0)
+						{
+							return false;
+						}
+
+						current.InternalSetState(EventState.Failed);
+						current.AppendFailureInfo("Orchestration was interrupted: the event was left Configuring without an active execution or a pending resume. Verify its outcome before retrying.");
+						MarkPlanNotificationPending(current, now);
+						return true;
+					});
+				}
+			}
 		}
 
 		/// <summary>
@@ -143,7 +170,8 @@
 		/// <param name="now">The reference time.</param>
 		/// <param name="planHelper">The MediaOps.PLAN helper to report the failed events to.</param>
 		/// <param name="excludedEventIds">Events to leave alone, because the caller resumes them itself.</param>
-		internal void FailMissedResumes(DateTimeOffset now, IMediaOpsPlanHelper planHelper, ICollection<Guid> excludedEventIds = null)
+		/// <param name="deferDelivery">Record failures for the caller's single shared delivery batch.</param>
+		internal void FailMissedResumes(DateTimeOffset now, IMediaOpsPlanHelper planHelper, ICollection<Guid> excludedEventIds = null, bool deferDelivery = false)
 		{
 			if (planHelper == null)
 			{
@@ -151,8 +179,7 @@
 			}
 
 			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
-			var notifier = new PlanFailureNotifier(_repository, planHelper);
-			var notificationErrors = new List<Exception>();
+			bool recorded = false;
 
 			foreach (IGrouping<Guid, OrchestrationNodePhases> missedOfEvent in _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).GroupBy(x => x.EventReference.ID))
 			{
@@ -161,81 +188,68 @@
 					continue;
 				}
 
-				var failures = new List<string>();
-
-				foreach (OrchestrationNodePhases missed in missedOfEvent)
+				if (!_repository.TryOwnExecution(missedOfEvent.Key, TimeSpan.FromMinutes(1), out var guard))
 				{
-					// Another execution can have taken over or failed this resume since it was read.
-					if (!_repository.NodePhases.TryClearResume(missed))
-					{
-						continue;
-					}
-
-					failures.Add($"The orchestration of node '{missed.NodeId}' was not resumed: the resume that was due at {missed.ResumeTime:u} did not run.");
-					resumeScheduler.DeleteResumeTask(missed.ResumeSchedulerReference);
+					continue;
 				}
 
-				if (failures.Count == 0)
+				using var ownership = guard;
+				var missedResumes = _repository.NodePhases.GetPendingResumes(missedOfEvent.Key)
+					.Where(x => x.ResumeTime < now - MissedResumeGrace).ToList();
+				if (missedResumes.Count == 0)
 				{
 					continue;
 				}
 
 				OrchestrationEvent orchestrationEvent = _repository.Read(missedOfEvent.Key);
-				if (orchestrationEvent?.EventState != EventState.Configuring)
+				if (orchestrationEvent?.EventState == EventState.Configuring)
 				{
-					continue;
+					orchestrationEvent.InternalSetState(EventState.Failed);
+					foreach (var missed in missedResumes)
+					{
+						orchestrationEvent.AppendFailureInfo($"The orchestration of node '{missed.NodeId}' was not resumed: the resume that was due at {missed.ResumeTime:u} did not run.");
+					}
+
+					if (orchestrationEvent.ActualStartTime != null)
+					{
+						orchestrationEvent.OrchestrationDuration = now - orchestrationEvent.ActualStartTime;
+					}
+
+					MarkPlanNotificationPending(orchestrationEvent, now);
+					_repository.CreateOrUpdate(orchestrationEvent);
+					recorded |= orchestrationEvent.PendingPlanNotification != null;
 				}
 
-				orchestrationEvent.InternalSetState(EventState.Failed);
-				foreach (string failure in failures)
+				// Keep the evidence discoverable until both the failure and its notification have been saved.
+				foreach (var missed in missedResumes)
 				{
-					orchestrationEvent.AppendFailureInfo(failure);
+					if (_repository.NodePhases.TryClearResume(missed))
+					{
+						resumeScheduler.DeleteResumeTask(missed.ResumeSchedulerReference);
+					}
 				}
-
-				if (orchestrationEvent.ActualStartTime != null)
-				{
-					orchestrationEvent.OrchestrationDuration = DateTimeOffset.UtcNow - orchestrationEvent.ActualStartTime;
-				}
-
-				MarkPlanNotificationPending(orchestrationEvent, now);
-				_repository.CreateOrUpdate(orchestrationEvent);
-				NotifyPlan(orchestrationEvent, now, notifier, planHelper, notificationErrors);
 			}
 
-			if (notificationErrors.Count > 0)
+			if (recorded && !deferDelivery)
 			{
-				throw new AggregateException("One or more missed resumes could not be reported to MediaOps.PLAN.", notificationErrors);
+				new PlanFailureNotifier(_repository, planHelper).DeliverDue(now);
 			}
 		}
 
 		// The notification is saved together with the failure, so it survives when this run stops before delivering it.
 		private void MarkPlanNotificationPending(OrchestrationEvent failed, DateTimeOffset now)
 		{
-			if (failed.EventType != EventType.Other && _repository.CanStorePlanNotifications())
+			if (failed.EventType == EventType.Other)
 			{
-				failed.MarkPlanNotificationPending(now);
-			}
-		}
-
-		private static void NotifyPlan(OrchestrationEvent failed, DateTimeOffset now, PlanFailureNotifier notifier, IMediaOpsPlanHelper planHelper, ICollection<Exception> notificationErrors)
-		{
-			PendingPlanNotification pending = failed.PendingPlanNotification;
-			if (pending != null)
-			{
-				// A failed delivery stays pending and is retried by the missed-events check.
-				notifier.Deliver(pending, now, out _);
 				return;
 			}
 
-			// Without the stored notification (setup not yet run after an upgrade), the delivery is attempted once, as before.
-			try
+			if (!_repository.CanStorePlanNotifications())
 			{
-				failed.SendPlanJobStateUpdate(planHelper);
+				throw new InvalidOperationException("Run MediaOps Live setup before checking missed events: the PLAN notification fields are missing.");
 			}
-			catch (Exception exception)
-			{
-				notificationErrors.Add(new InvalidOperationException($"Could not report missed orchestration event '{failed.ID}' to MediaOps.PLAN.", exception));
-			}
+
+			failed.MarkPlanNotificationPending(now);
 		}
 
 		private void UpdateEvents(IEnumerable<OrchestrationSchedulerTask> removedTasks)

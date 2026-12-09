@@ -21,6 +21,9 @@
 	{
 		private readonly OrchestrationEventInstance _domInstance;
 		private readonly object _lock = new object();
+		private (EventState State, DateTimeOffset? Time, string Failure) _storedLifecycle;
+		private string _storedOccurrence;
+		private int? _storedAttempts;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEvent"/> class.
@@ -33,6 +36,7 @@
 		internal OrchestrationEvent(OrchestrationEventInstance domInstance) : base(domInstance)
 		{
 			_domInstance = domInstance ?? throw new ArgumentNullException(nameof(domInstance));
+			AcceptChanges();
 		}
 
 		internal OrchestrationEvent(DomInstance eventInstance) : this(domInstance: new OrchestrationEventInstance(eventInstance))
@@ -339,7 +343,9 @@
 		/// Gets a value indicating whether the pending notification was changed through this object since it was loaded or last saved.
 		/// Saving an object that didn't change it keeps the stored notification, so a stale copy can't drop or resurrect one.
 		/// </summary>
-		internal bool HasPlanNotificationChanges { get; private set; }
+		private bool HasPlanNotificationChanges { get; set; }
+
+		private (EventState State, DateTimeOffset? Time, string Failure) Lifecycle => (EventState, EventTime, FailureInfo);
 
 		internal void MarkPlanNotificationPending(DateTimeOffset now)
 		{
@@ -367,18 +373,38 @@
 			HasPlanNotificationChanges = true;
 		}
 
-		internal void KeepStoredPlanNotification(OrchestrationEvent stored)
+		internal void PrepareForSave(OrchestrationEvent stored)
 		{
+			if (stored == null)
+			{
+				return;
+			}
+
+			if (stored.Lifecycle != _storedLifecycle && stored.Lifecycle != Lifecycle)
+			{
+				throw new InvalidOperationException($"Event '{ID}' changed after it was read. Reload it before saving.");
+			}
+
 			if (HasPlanNotificationChanges)
 			{
+				var pending = stored.PendingPlanNotification;
+				if (pending?.Occurrence != _storedOccurrence || pending?.Attempts != _storedAttempts)
+				{
+					throw new InvalidOperationException($"The pending PLAN notification for event '{ID}' changed after it was read.");
+				}
+
 				return;
 			}
 
 			CopyPlanNotification(stored?._domInstance.OrchestrationEventInfo);
 		}
 
-		internal void AcceptPlanNotificationChanges()
+		internal void AcceptChanges()
 		{
+			_storedLifecycle = Lifecycle;
+			var pending = PendingPlanNotification;
+			_storedOccurrence = pending?.Occurrence;
+			_storedAttempts = pending?.Attempts;
 			HasPlanNotificationChanges = false;
 		}
 
