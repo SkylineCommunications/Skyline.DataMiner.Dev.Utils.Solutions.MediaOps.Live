@@ -104,6 +104,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				public static FieldDescriptorID PlanNotificationDue { get; } = new FieldDescriptorID(new Guid("b7a3c5e1-9f24-4d6a-8e3b-2c1d0f9e8a03"));
 				public static FieldDescriptorID PlanNotificationAttempts { get; } = new FieldDescriptorID(new Guid("e2d4f6a8-1b3c-4e5d-9f7a-3b5c7d9e1f04"));
 				public static FieldDescriptorID PlanNotificationLastError { get; } = new FieldDescriptorID(new Guid("5a7c9e1b-3d5f-4a6b-8c0d-4e6f8a0b2c05"));
+				public static FieldDescriptorID DeferredResumes { get; } = new FieldDescriptorID(new Guid("b36a0a15-e02c-44b7-a81d-cde431fb73a6"));
 			}
 
 			public static class JobInfo
@@ -1999,6 +2000,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				else
 				{
 					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.OrchestrationDuration, (TimeSpan)value);
+				}
+			}
+		}
+
+		public String DeferredResumes
+		{
+			get => section.GetValue<String>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes)?.Value;
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes, value);
 				}
 			}
 		}

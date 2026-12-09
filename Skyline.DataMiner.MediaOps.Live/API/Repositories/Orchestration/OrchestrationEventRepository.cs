@@ -32,6 +32,7 @@
 		private readonly NodePhasesRepository _nodePhasesRepository;
 		private readonly MediaOpsLiveApi _api;
 		private bool _canStorePlanNotifications;
+		private bool _canStoreDeferredResumes;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEventRepository"/> class.
@@ -56,6 +57,18 @@
 				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventState).Equal((int)EventState.Configuring))
 				.AND(DomInstanceExposers.LastModified.LessThan(cutoff.UtcDateTime));
 			return ReadDomPaged(filter, 100).SelectMany(page => page);
+		}
+
+		internal IEnumerable<Guid> GetEventsWithDeferredResumes()
+		{
+			if (!CanStoreDeferredResumes())
+			{
+				return Enumerable.Empty<Guid>();
+			}
+
+			var filter = DomInstanceExposers.DomDefinitionId.Equal(DomDefinition.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes).NotEqual(String.Empty));
+			return ReadDom(filter).Where(e => e.DeferredResumes.Count != 0).Select(e => e.ID);
 		}
 
 		internal IEnumerable<OrchestrationEvent> GetOrchestrationEventsInTimeRange(DateTime start, DateTime end)
@@ -196,13 +209,19 @@
 				return true;
 			}
 
+			return _canStorePlanNotifications = HasEventFields(PlanNotificationFields);
+		}
+
+		internal bool CanStoreDeferredResumes() => _canStoreDeferredResumes ||
+			(_canStoreDeferredResumes = HasEventFields(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes));
+
+		private bool HasEventFields(params FieldDescriptorID[] fields)
+		{
 			SectionDefinition section = Helper.SectionDefinitions
 				.Read(SectionDefinitionExposers.ID.Equal(SlcOrchestrationIds.Sections.OrchestrationEventInfo.Id))
 				.FirstOrDefault();
 
-			bool canStore = section != null && PlanNotificationFields.All(field => section.GetAllFieldDescriptors().Any(x => x.ID.Equals(field)));
-			_canStorePlanNotifications = canStore;
-			return canStore;
+			return section != null && fields.All(field => section.GetAllFieldDescriptors().Any(x => x.ID.Equals(field)));
 		}
 
 		public override OrchestrationEvent Create(OrchestrationEvent instance)

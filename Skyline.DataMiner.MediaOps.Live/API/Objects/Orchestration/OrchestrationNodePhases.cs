@@ -39,6 +39,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
 
 		internal static DomDefinitionId DomDefinition => SlcOrchestrationIds.Definitions.OrchestrationNodePhases;
 
+		internal string ResumeOccurrence => FormattableString.Invariant($"{ID:N}:{ResumeSchedulerReference}:{ResumeTime?.UtcDateTime.Ticks}");
+
 		public ApiObjectReference<OrchestrationJobInfo> JobInfoReference
 		{
 			get

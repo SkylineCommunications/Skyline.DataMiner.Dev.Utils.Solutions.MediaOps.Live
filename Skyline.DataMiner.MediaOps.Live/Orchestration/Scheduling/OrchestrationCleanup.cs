@@ -181,29 +181,49 @@
 			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
 			bool recorded = false;
 
-			foreach (IGrouping<Guid, OrchestrationNodePhases> missedOfEvent in _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).GroupBy(x => x.EventReference.ID))
+			var candidates = _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).Select(x => x.EventReference.ID).Distinct();
+			if (excludedEventIds == null)
 			{
-				if (excludedEventIds != null && excludedEventIds.Contains(missedOfEvent.Key))
+				// The periodic checks also recover recent dispatches and discard obsolete receipts.
+				candidates = candidates.Union(_repository.GetEventsWithDeferredResumes());
+			}
+
+			foreach (Guid eventId in candidates.ToList())
+			{
+				if (excludedEventIds != null && excludedEventIds.Contains(eventId))
 				{
 					continue;
 				}
 
-				if (!_repository.TryOwnExecution(missedOfEvent.Key, TimeSpan.FromMinutes(1), out var guard))
+				if (!_repository.TryOwnExecution(eventId, TimeSpan.FromMinutes(1), out var guard))
 				{
 					continue;
 				}
 
 				using var ownership = guard;
-				var missedResumes = _repository.NodePhases.GetPendingResumes(missedOfEvent.Key)
-					.Where(x => x.ResumeTime < now - MissedResumeGrace).ToList();
-				if (missedResumes.Count == 0)
+				var pending = _repository.NodePhases.GetPendingResumes(eventId);
+				var missedResumes = pending.Where(x => x.ResumeTime < now - MissedResumeGrace).ToList();
+				HashSet<string> observed = null;
+				var deferred = new List<OrchestrationNodePhases>();
+				var saved = _repository.UpdateIf(eventId, orchestrationEvent =>
 				{
-					continue;
-				}
+					// Classify against the latest delivery receipts under the same short write lease
+					// as the dispatcher. Do not hold it while talking to Scheduler.
+					observed = orchestrationEvent.DeferredResumes;
+					if (orchestrationEvent.EventState != EventState.Draft && orchestrationEvent.EventState != EventState.Confirmed)
+					{
+						missedResumes.RemoveAll(x => observed.Contains(x.ResumeOccurrence));
+						// A checker can stop after publishing a successor but before acknowledging it.
+						// Leave its receipt and its one-shot alone while it is still in the future.
+						observed.ExceptWith(pending.Where(x => x.ResumeTime > DateTimeOffset.UtcNow).Select(x => x.ResumeOccurrence));
+						deferred.AddRange(pending.Where(x => observed.Contains(x.ResumeOccurrence)));
+					}
 
-				OrchestrationEvent orchestrationEvent = _repository.Read(missedOfEvent.Key);
-				if (orchestrationEvent?.EventState == EventState.Configuring)
-				{
+					if (missedResumes.Count == 0 || orchestrationEvent.EventState != EventState.Configuring)
+					{
+						return false;
+					}
+
 					orchestrationEvent.InternalSetState(EventState.Failed);
 					foreach (var missed in missedResumes)
 					{
@@ -216,9 +236,9 @@
 					}
 
 					MarkPlanNotificationPending(orchestrationEvent, now);
-					_repository.CreateOrUpdate(orchestrationEvent);
-					recorded |= orchestrationEvent.PendingPlanNotification != null;
-				}
+					return true;
+				});
+				recorded |= saved?.PendingPlanNotification != null;
 
 				// Keep the evidence discoverable until both the failure and its notification have been saved.
 				foreach (var missed in missedResumes)
@@ -228,12 +248,62 @@
 						resumeScheduler.DeleteResumeTask(missed.ResumeSchedulerReference);
 					}
 				}
+
+				var replacements = new List<OrchestrationNodePhases>();
+				foreach (var resume in deferred)
+				{
+					RearmDeferredResume(eventId, resume, replacements);
+				}
+
+				// A failed handoff retains its receipt. A consumed or replaced phase no longer matches it.
+				if (observed?.Count > 0)
+				{
+					_repository.UpdateIf(eventId, current =>
+					{
+						var receipts = current.DeferredResumes;
+						receipts.ExceptWith(observed);
+						// If publishing the reference was slow, the successor may already have fired
+						// against the old reference. Keep it eligible for another check in that case.
+						var dueBefore = DateTimeOffset.UtcNow + OrchestrationEventExecutionHelper.ResumeDueMargin;
+						receipts.ExceptWith(replacements.Where(x => x.ResumeTime > dueBefore).Select(x => x.ResumeOccurrence));
+						current.DeferredResumes = receipts;
+						return true;
+					});
+				}
 			}
 
 			if (recorded && !deferDelivery)
 			{
 				new PlanFailureNotifier(_repository, planHelper).DeliverDue(now);
 			}
+		}
+
+		private void RearmDeferredResume(Guid eventId, OrchestrationNodePhases observed, List<OrchestrationNodePhases> replacements)
+		{
+			var current = _repository.NodePhases.GetNodePhases(eventId, observed.NodeId);
+			if (current?.ResumeOccurrence != observed.ResumeOccurrence)
+			{
+				return;
+			}
+
+			var oldTask = current.ResumeSchedulerReference;
+			var scheduler = new OrchestrationResumeScheduler(_repository.Connection, oldTask.DmaId);
+			// Scheduler has second precision. Use the same timestamp for the task, phase and receipt.
+			var retryTime = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 15);
+			current.ResumeSchedulerReference = scheduler.ScheduleResume(eventId, retryTime);
+			current.ResumeTime = retryTime;
+
+			// Protect either side of the handoff if the checker stops between the two DOM writes.
+			_repository.UpdateIf(eventId, ev =>
+			{
+				var receipts = ev.DeferredResumes;
+				receipts.Add(current.ResumeOccurrence);
+				ev.DeferredResumes = receipts;
+				return true;
+			});
+			replacements.Add(_repository.NodePhases.Update(current));
+			// The old one-shot is spent. Normal orphan cleanup checks what still owns its ID
+			// before deleting it; Scheduler may already have reused that ID.
 		}
 
 		// The notification is saved together with the failure, so it survives when this run stops before delivering it.

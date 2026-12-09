@@ -40,7 +40,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 	internal class OrchestrationEventExecutionHelper
 	{
 		// A resume task can fire slightly before the stored resume time.
-		private static readonly TimeSpan ResumeDueMargin = TimeSpan.FromSeconds(5);
+		internal static readonly TimeSpan ResumeDueMargin = TimeSpan.FromSeconds(5);
 
 		private readonly MediaOpsLiveApi _api;
 		private readonly IMediaOpsPlanHelper _planHelper;
@@ -178,11 +178,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
+		// A script may orchestrate multiple nodes; the connection timeout is not an upper bound on the whole run.
+		private TimeSpan ExecutionTimeout => _settings.Timeout > TimeSpan.FromHours(1) ? _settings.Timeout : TimeSpan.FromHours(1);
+
 		private PhaseExecutionGuard OwnExecution(OrchestrationEvent orchestrationEvent)
 		{
-			// A script may orchestrate multiple nodes; the connection timeout is not an upper bound on the whole run.
-			var timeout = _settings.Timeout > TimeSpan.FromHours(1) ? _settings.Timeout : TimeSpan.FromHours(1);
-			if (!_events.TryOwnExecution(orchestrationEvent.ID, timeout, out var guard, TimeSpan.FromMinutes(1)))
+			if (!_events.TryOwnExecution(orchestrationEvent.ID, ExecutionTimeout, out var guard, TimeSpan.FromMinutes(1)))
 			{
 				throw new InvalidOperationException($"Event '{orchestrationEvent.ID}' is already being executed or checked.");
 			}
@@ -403,17 +404,53 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			{
 				foreach (OrchestrationEventConfiguration orchestrationEvent in eventConfigurations)
 				{
-					if (GetDueResumes(orchestrationEvent.ID).Count == 0)
+					var due = GetDueResumes(orchestrationEvent.ID);
+					if (due.Count == 0)
 					{
 						continue;
 					}
 
-					using (OwnExecution(orchestrationEvent))
+					using (var guard = OwnOrDeferResume(orchestrationEvent.ID, due))
 					{
-						await ResumeEventAsync(orchestrationEvent, taskScheduler, performanceTracker);
+						if (guard != null)
+						{
+							await ResumeEventAsync(orchestrationEvent, taskScheduler, performanceTracker);
+						}
 					}
 				}
 			}
+		}
+
+		private PhaseExecutionGuard OwnOrDeferResume(Guid eventId, List<OrchestrationNodePhases> due)
+		{
+			PhaseExecutionGuard guard = null;
+			_events.UpdateIf(eventId, current =>
+			{
+				if (current.EventState == EventState.Draft || current.EventState == EventState.Confirmed ||
+					_events.TryOwnExecution(eventId, ExecutionTimeout, out guard))
+				{
+					return false;
+				}
+
+				// Resume tasks dispatch by event ID. Record the due occurrences this dispatch saw,
+				// not a newer suspension of the same node. Never wait for execution under the write lease.
+				if (!_events.CanStoreDeferredResumes())
+				{
+					throw new InvalidOperationException("Run MediaOps Live setup before deferring a busy event's resume: the Deferred Resumes field is missing.");
+				}
+
+				var pending = current.DeferredResumes;
+				int before = pending.Count;
+				pending.UnionWith(due.Select(x => x.ResumeOccurrence));
+				if (pending.Count == before)
+				{
+					return false;
+				}
+
+				current.DeferredResumes = pending;
+				return true;
+			});
+			return guard;
 		}
 
 		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker)

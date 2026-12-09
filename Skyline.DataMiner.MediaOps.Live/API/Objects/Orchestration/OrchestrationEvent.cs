@@ -48,6 +48,13 @@
 
 		internal static DomDefinitionId DomDefinition => SlcOrchestrationIds.Definitions.OrchestrationEvent;
 
+		internal HashSet<string> DeferredResumes
+		{
+			get => new HashSet<string>((_domInstance.OrchestrationEventInfo.DeferredResumes ?? String.Empty)
+				.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries));
+			set => _domInstance.OrchestrationEventInfo.DeferredResumes = value.Count == 0 ? null : String.Join(";", value);
+		}
+
 		/// <summary>
 		/// Gets or sets the name of the event.
 		/// </summary>
@@ -387,6 +394,9 @@
 			{
 				throw new InvalidOperationException($"Event '{ID}' changed after it was read. Reload it before saving.");
 			}
+
+			// Only UpdateIf, under the event write lease, registers or consumes a deferred dispatch.
+			_domInstance.OrchestrationEventInfo.DeferredResumes = stored._domInstance.OrchestrationEventInfo.DeferredResumes;
 
 			if (HasPlanNotificationChanges)
 			{

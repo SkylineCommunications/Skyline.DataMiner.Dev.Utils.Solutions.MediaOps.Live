@@ -184,6 +184,15 @@
 					IsOptional = true,
 				});
 
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(string),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes,
+					Name = "Deferred Resumes",
+					IsOptional = true,
+				});
+
 			return sectionDefinition;
 		}
 

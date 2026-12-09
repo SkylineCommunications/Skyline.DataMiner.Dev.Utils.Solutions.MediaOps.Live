@@ -11,6 +11,7 @@
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Script.Phases;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
@@ -282,6 +283,117 @@
 
 			Assert.AreEqual(executedBefore + 1, CountNodeScriptExecutions(simulation, resume: true));
 			Assert.AreEqual(EventState.Completed, GetEvent(api, ev.ID).EventState);
+		}
+
+		[TestMethod]
+		[DataRow(0, false)]
+		[DataRow(10, false)]
+		[DataRow(10, true)]
+		public void OrchestrationPhaseResume_BusyEventRearmsDeliveredResumeWithoutRestartingWait(int minutesOverdue, bool firedTaskRemoved)
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repo = new OrchestrationEventRepository(api);
+			var ev = SaveEventWithNodeScript(api);
+			SetEventState(api, ev.ID, EventState.Configuring);
+			var agent = simulation.Dms.GetOrCreateAgent(LocalAgentId + 1);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-minutesOverdue), agentId: agent.DmaId);
+			var original = repo.NodePhases.GetPendingResumes(ev.ID).Single();
+			var staleEvent = repo.Read(ev.ID);
+			var plan = api.GetMediaOpsPlanHelper();
+
+			Assert.IsTrue(repo.TryOwnExecution(ev.ID, TimeSpan.FromHours(1), out var guard));
+			using (guard)
+			{
+				api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+				api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+				repo.Update(staleEvent);
+				api.Orchestration.FailMissedScheduledEvents(plan);
+				Assert.AreEqual(original.ResumeSchedulerReference, repo.NodePhases.GetPendingResumes(ev.ID).Single().ResumeSchedulerReference);
+				Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: true));
+				if (firedTaskRemoved)
+				{
+					agent.Scheduler.Tasks.Remove(original.ResumeSchedulerReference.TaskId);
+				}
+			}
+
+			api.Orchestration.FailMissedScheduledEvents(plan);
+			api.Orchestration.FailMissedScheduledEvents(plan);
+			var rearmed = repo.NodePhases.GetPendingResumes(ev.ID).Single();
+			var task = GetResumeTasks(simulation).Single(x => x.StartTime > original.ResumeTime.Value.LocalDateTime.AddSeconds(1));
+			Assert.AreEqual(EventState.Configuring, repo.Read(ev.ID).EventState);
+			Assert.AreEqual(agent.DmaId, task.HandlingAgentId);
+			Assert.AreEqual(new ScheduledTaskId(agent.DmaId, task.Id), rearmed.ResumeSchedulerReference);
+			Assert.AreEqual(original.WaitStarted, rearmed.WaitStarted);
+			Assert.AreEqual(original.ResumePhaseIndex, rearmed.ResumePhaseIndex);
+			Assert.IsTrue(rearmed.ResumeTime > original.ResumeTime);
+			HasTimes([task.StartTime], rearmed.ResumeTime.Value);
+
+			MakeResumeDue(api, ev.ID);
+			SimulateNodeScript(simulation, ev, suspends: _ => false);
+			api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+			api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+			Assert.AreEqual(1, CountNodeScriptExecutions(simulation, resume: true));
+			Assert.AreEqual(EventState.Completed, repo.Read(ev.ID).EventState);
+			new OrchestrationCleanup(repo).CleanupResumeTasksBeforeTime(DateTimeOffset.UtcNow);
+			Assert.IsEmpty(GetResumeTasks(simulation));
+		}
+
+		[TestMethod]
+		public void OrchestrationPhaseResume_DeferredDispatchDoesNotProtectAnotherMissedNodeOfTheSameEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repo = new OrchestrationEventRepository(api);
+			var ev = SaveEventWithNodeScript(api);
+			var plan = api.GetMediaOpsPlanHelper();
+			SetEventState(api, ev.ID, EventState.Configuring);
+			var overdue = DateTimeOffset.UtcNow.AddMinutes(-10);
+			SuspendNode(simulation, ev, overdue);
+			Assert.IsTrue(repo.TryOwnExecution(ev.ID, TimeSpan.FromHours(1), out var guard));
+			using (guard)
+			{
+				api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+				// This node was not part of the delivered dispatch.
+				SuspendNode(simulation, ev, overdue, "never-fired");
+			}
+
+			api.Orchestration.FailMissedScheduledEvents(plan);
+			var stored = repo.Read(ev.ID);
+			Assert.AreEqual(EventState.Failed, stored.EventState);
+			Assert.AreEqual($"The orchestration of node 'never-fired' was not resumed: the resume that was due at {overdue:u} did not run.", stored.FailureInfo);
+			Assert.AreEqual(NodeId, repo.NodePhases.GetPendingResumes(ev.ID).Single().NodeId);
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void OrchestrationPhaseResume_BlockedDispatchDoesNotRearmConsumedOrReplacedResume(bool replace)
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var repo = new OrchestrationEventRepository(api);
+			var ev = SaveEventWithNodeScript(api);
+			var plan = api.GetMediaOpsPlanHelper();
+			SetEventState(api, ev.ID, EventState.Configuring);
+			SuspendNode(simulation, ev, DateTimeOffset.UtcNow.AddMinutes(-10));
+			var nextTime = DateTimeOffset.UtcNow.AddHours(1);
+
+			Assert.IsTrue(repo.TryOwnExecution(ev.ID, TimeSpan.FromHours(1), out var guard));
+			using (guard)
+			{
+				api.Orchestration.ExecuteEventsNow([ev.ID], plan);
+				ClearResume(simulation, ev.ID);
+				if (replace)
+				{
+					SuspendNode(simulation, ev, nextTime);
+				}
+			}
+
+			api.Orchestration.FailMissedScheduledEvents(plan);
+			Assert.IsEmpty(repo.Read(ev.ID).DeferredResumes);
+			HasTimes(GetResumeTasks(simulation).Select(x => x.StartTime).ToList(), replace ? [nextTime] : []);
+			Assert.AreEqual(0, CountNodeScriptExecutions(simulation, resume: true));
 		}
 
 		[TestMethod]
@@ -738,7 +850,7 @@
 		}
 
 		// Stands in for a node script that suspended on a long wait.
-		private static void SuspendNode(MediaOpsLiveSimulation simulation, OrchestrationEvent ev, DateTimeOffset resumeTime, string nodeId = NodeId)
+		private static void SuspendNode(MediaOpsLiveSimulation simulation, OrchestrationEvent ev, DateTimeOffset resumeTime, string nodeId = NodeId, int agentId = LocalAgentId)
 		{
 			var repository = simulation.Api.Orchestration.NodePhases;
 			var nodePhases = repository.GetOrCreateNodePhases(ev.JobInfoReference.Value.ID, ev.ID, nodeId);
@@ -746,7 +858,7 @@
 			nodePhases.ResumePhaseIndex = 1;
 			nodePhases.WaitStarted = DateTimeOffset.UtcNow;
 			nodePhases.ResumeTime = resumeTime;
-			nodePhases.ResumeSchedulerReference = new OrchestrationResumeScheduler(simulation.Api.Connection, LocalAgentId).ScheduleResume(ev.ID, resumeTime);
+			nodePhases.ResumeSchedulerReference = new OrchestrationResumeScheduler(simulation.Api.Connection, agentId).ScheduleResume(ev.ID, resumeTime);
 			repository.CreateOrUpdate(nodePhases);
 		}
 
