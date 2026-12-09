@@ -308,7 +308,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			// A due task keeps its reference until the event runs; once it runs, a new confirmation must schedule it again.
 			orchestrationEvent.SchedulerReference = null;
 
-			_events.CreateOrUpdate(orchestrationEvent);
+			if (orchestrationEvent.WasPersisted || retry)
+			{
+				_events.Update(orchestrationEvent);
+			}
+			else
+			{
+				_events.Create(orchestrationEvent);
+			}
 		}
 
 		private void SaveOrchestrationResult(OrchestrationEventConfiguration orchestrationEventConfiguration, LoadedEventState loaded, PerformanceTracker performanceTracker)
@@ -328,7 +335,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					// The event stays Configuring while a node waits for a resume; the last resume completes it.
 					if (HasPendingResumes(orchestrationEventConfiguration))
 					{
-						_events.CreateOrUpdate(orchestrationEventConfiguration);
+						_events.Update(orchestrationEventConfiguration);
 						return;
 					}
 				}
@@ -374,7 +381,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				orchestrationEventConfiguration.InternalSetState(EventState.Completed);
 			}
 
-			_events.CreateOrUpdate(orchestrationEventConfiguration);
+			_events.Update(orchestrationEventConfiguration);
 
 			orchestrationEventConfiguration.SendPlanJobStateUpdate(_planHelper);
 		}
@@ -469,7 +476,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				// Only an event that is still being orchestrated changes state; the failure info is kept.
 				KeepConcurrentFailure(orchestrationEvent, loaded);
 				orchestrationEvent.InternalSetState(stateBefore);
-				_events.CreateOrUpdate(orchestrationEvent);
+				_events.Update(orchestrationEvent);
 				return;
 			}
 

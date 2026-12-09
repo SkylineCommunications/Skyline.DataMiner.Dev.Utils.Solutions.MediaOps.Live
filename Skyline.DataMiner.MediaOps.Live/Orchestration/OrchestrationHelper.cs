@@ -911,33 +911,60 @@ public class OrchestrationHelper : MissedOrchestrationChecker
 	private void RetryEventsInBackgroundLocked(List<Guid> eventIds)
 	{
 		// The stored state decides, not the state of an object the caller read earlier.
-		List<OrchestrationEventConfiguration> events = GetEventConfigurationsById(eventIds).ToList();
-		ThrowIfNotRetryable(events.Cast<OrchestrationEvent>().ToList());
+		var events = _orchestrationEventRepository.GetEventsById(eventIds).ToList();
+		ThrowIfNotRetryable(events);
 
-		var before = events.ToDictionary(x => x.ID, x => (x.EventState, x.FailureInfo));
-
-		foreach (OrchestrationEventConfiguration orchestrationEvent in events)
-		{
-			orchestrationEvent.InternalSetState(EventState.Configuring);
-			orchestrationEvent.FailureInfo = null;
-		}
-
-		_orchestrationEventRepository.CreateOrUpdate(events);
-
+		var claimed = new List<(OrchestrationEvent Saved, EventState PreviousState, string PreviousFailure)>();
 		try
 		{
-			OrchestrationAutomationHelper.RetryEventsInBackground(_api.Connection, events.Select(x => x.ID).ToList());
-		}
-		catch
-		{
-			// Nothing will run them, so they must be retryable again.
-			foreach (OrchestrationEventConfiguration orchestrationEvent in events)
+			foreach (var ev in events)
 			{
-				orchestrationEvent.InternalSetState(before[orchestrationEvent.ID].EventState);
-				orchestrationEvent.FailureInfo = before[orchestrationEvent.ID].FailureInfo;
+				var saved = _orchestrationEventRepository.UpdateIf(ev.ID, current =>
+				{
+					if (current.EventState != ev.EventState || current.FailureInfo != ev.FailureInfo || current.EventTime != ev.EventTime)
+					{
+						return false;
+					}
+
+					current.InternalSetState(EventState.Configuring);
+					current.FailureInfo = null;
+					return true;
+				}) ?? throw new InvalidOperationException($"Event '{ev.ID}' changed before the retry handoff.");
+				claimed.Add((saved, ev.EventState, ev.FailureInfo));
 			}
 
-			_orchestrationEventRepository.CreateOrUpdate(events);
+			OrchestrationAutomationHelper.RetryEventsInBackground(_api.Connection, events.Select(x => x.ID).ToList());
+		}
+		catch (Exception handoffError)
+		{
+			var errors = new List<Exception> { handoffError };
+			foreach (var claim in claimed)
+			{
+				try
+				{
+					_orchestrationEventRepository.UpdateIf(claim.Saved.ID, current =>
+					{
+						if (current.EventState != EventState.Configuring || current.LastModified != claim.Saved.LastModified)
+						{
+							return false;
+						}
+
+						current.InternalSetState(claim.PreviousState);
+						current.FailureInfo = claim.PreviousFailure;
+						return true;
+					});
+				}
+				catch (Exception rollbackError)
+				{
+					errors.Add(rollbackError);
+				}
+			}
+
+			if (errors.Count > 1)
+			{
+				throw new AggregateException("Background retry handoff and rollback failed.", errors);
+			}
+
 			throw;
 		}
 	}

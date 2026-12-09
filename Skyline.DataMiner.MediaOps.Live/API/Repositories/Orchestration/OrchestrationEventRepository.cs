@@ -205,6 +205,21 @@
 			return canStore;
 		}
 
+		public override OrchestrationEvent Create(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			using (AcquireWrite(instance.ID))
+			{
+				var saved = base.Create(instance);
+				instance.AcceptChanges();
+				return saved;
+			}
+		}
+
 		public override OrchestrationEvent Update(OrchestrationEvent instance)
 		{
 			if (instance == null)
@@ -212,7 +227,12 @@
 				throw new ArgumentNullException(nameof(instance));
 			}
 
-			return CreateOrUpdate(new[] { instance }).Single();
+			using (AcquireWrite(instance.ID))
+			{
+				var current = Read(instance.ID) ?? throw new InvalidOperationException($"Event '{instance.ID}' no longer exists.");
+				instance.PrepareForSave(current);
+				return PersistUpdate(instance);
+			}
 		}
 
 		public override IReadOnlyCollection<OrchestrationEvent> CreateOrUpdate(IEnumerable<OrchestrationEvent> instances)
@@ -232,7 +252,7 @@
 				throw new ArgumentNullException(nameof(instance));
 			}
 
-			CreateOrUpdateWithoutValidation(new[] { instance });
+			Update(instance);
 		}
 
 		protected internal override void CreateOrUpdateWithoutValidation(IEnumerable<OrchestrationEvent> instances)
@@ -255,7 +275,7 @@
 			using (AcquireWrite(id))
 			{
 				var current = Read(id);
-				return current != null && change(current) ? Persist(current) : null;
+				return current != null && change(current) ? PersistUpdate(current) : null;
 			}
 		}
 
@@ -264,13 +284,15 @@
 			using (AcquireWrite(instance.ID))
 			{
 				instance.PrepareForSave(Read(instance.ID));
-				return Persist(instance);
+				var saved = base.CreateOrUpdate(new[] { instance }).Single();
+				instance.AcceptChanges();
+				return saved;
 			}
 		}
 
-		private OrchestrationEvent Persist(OrchestrationEvent instance)
+		private OrchestrationEvent PersistUpdate(OrchestrationEvent instance)
 		{
-			var saved = base.CreateOrUpdate(new[] { instance }).Single();
+			var saved = base.Update(instance);
 			instance.AcceptChanges();
 			return saved;
 		}

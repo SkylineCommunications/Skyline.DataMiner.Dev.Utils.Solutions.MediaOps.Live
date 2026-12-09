@@ -31,6 +31,7 @@
 		internal OrchestrationEventConfiguration(DomInstance eventInstance, DomInstance configurationInstance)
 			: this(new OrchestrationEventInstance(eventInstance), new ConfigurationInstance(configurationInstance))
 		{
+			AcceptChanges();
 		}
 
 		/// <summary>

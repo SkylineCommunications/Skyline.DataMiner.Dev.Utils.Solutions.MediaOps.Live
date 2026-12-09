@@ -169,6 +169,8 @@ This survives a crash of the script or a DataMiner Agent restart between saving 
   confirmation is saved, the failure is delivered again, which MediaOps.PLAN handles as an update of the same error.
 - Each delivery reports the current failure of the event, so a retry can't overwrite a newer error.
 - Failed deliveries are retried after 1 minute, doubling up to once per hour. They are never discarded.
+- A legacy `IMediaOpsPlanHelper` can send an update but cannot confirm it. The check reports this as a failed
+  delivery and keeps the notification pending; use the reporting adapter from `GetMediaOpsPlanHelper()` to confirm it.
 - Each check attempts at most 50 deliveries, including newly discovered failures, oldest due first.
 - A retry keeps its pending notification while `Configuring`. Once the retry finishes, the check reports its current
   terminal result (success or failure) until PLAN confirms it; it does not send the obsolete failure.
@@ -207,6 +209,7 @@ If at any point, a job and its events are updated, the scheduling will be update
 
 If needed, an event can also be executed immediately, regardless of its scheduled time. The executed event can also be a completely new event that is not yet part of a job.
 If the executed event was already scheduled in the future, the scheduled instance will be removed.
+A previously stored event that is deleted before dispatch is not recreated or executed.
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
@@ -249,7 +252,8 @@ api.Orchestration.RetryEventsInBackground(new List<Guid> { orchestrationEvent.ID
 - The events are saved as 'Configuring' right away, and the `ORC-AS-EventRetry` script is launched as a deferred task to run them. Read the events to follow their state.
 - Because the events are 'Configuring' as soon as the call returns, a second retry before they ended throws an `InvalidOperationException`.
   Two calls for the same event at the very same moment can still both pass this check.
-- When the script can't be launched, the events get their previous state back. When it is launched but never runs,
+- If claiming an event fails or the script can't be launched, earlier unchanged claims are restored to their
+  previous state and failure reason. When the script is launched but never runs,
   the missed-events check detects the abandoned `Configuring` event.
 
 ## Orchestration Configurations

@@ -429,7 +429,9 @@
 			var result = new Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling.PlanFailureNotifier(repository, planHelper.Object)
 				.DeliverDue(DateTimeOffset.UtcNow.AddMinutes(2));
 
-			Assert.AreEqual(0, result.Pending);
+			Assert.AreEqual(1, result.Pending);
+			Assert.AreEqual(0, result.Delivered);
+			StringAssert.Contains(result.FailedDeliveries.Single().LastError, "cannot confirm delivery");
 			planHelper.Verify(x => x.UpdateJobState(It.Is<OrchestrationEvent>(e => e.ID == ev.ID && e.EventState == EventState.Failed)), Times.Once);
 		}
 

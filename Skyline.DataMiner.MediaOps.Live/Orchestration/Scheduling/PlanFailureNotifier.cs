@@ -127,8 +127,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 		private DeliveryOutcome TryDeliver(PendingPlanNotification observed, DateTimeOffset now, out PendingPlanNotification remaining)
 		{
 			remaining = null;
-			string error;
-
 			try
 			{
 				// Order delivery with the executing retry's normal PLAN update; an older in-flight call
@@ -138,9 +136,27 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 					return DeliveryOutcome.Skipped;
 				}
 
-				using var ownership = guard;
+				using (guard)
+				{
+					return DeliverOwned(observed, now, out remaining);
+				}
+			}
+			catch (Exception exception)
+			{
+				remaining = new PendingPlanNotification(observed.EventId, observed.Occurrence, observed.Created, observed.NextAttempt, observed.Attempts, exception.Message);
+				return DeliveryOutcome.Failed;
+			}
+		}
+
+		private DeliveryOutcome DeliverOwned(PendingPlanNotification observed, DateTimeOffset now, out PendingPlanNotification remaining)
+		{
+			remaining = null;
+			string error;
+			try
+			{
 				OrchestrationEvent current = _repository.Read(observed.EventId);
-				if (current?.PendingPlanNotification?.Occurrence != observed.Occurrence)
+				var pending = current?.PendingPlanNotification;
+				if (pending == null || pending.Occurrence != observed.Occurrence || pending.NextAttempt > now)
 				{
 					return DeliveryOutcome.Skipped;
 				}
@@ -184,16 +200,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 				return reporter.ReportFailure(current);
 			}
 
-			// Other helpers can't confirm delivery, so their completion is taken as delivery.
-			try
-			{
-				current.SendPlanJobStateUpdate(_planHelper);
-				return PlanReportResult.Delivered();
-			}
-			catch (Exception exception)
-			{
-				return PlanReportResult.Retry(exception.Message);
-			}
+			current.SendPlanJobStateUpdate(_planHelper);
+			return PlanReportResult.Retry("The configured PLAN helper cannot confirm delivery. Run the check with the MediaOps.PLAN reporting adapter.");
 		}
 
 		// Delivery is at least once: when this run stops between the delivery and this write, the failure is delivered again,

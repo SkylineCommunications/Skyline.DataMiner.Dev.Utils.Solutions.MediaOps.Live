@@ -36,12 +36,15 @@
 		internal OrchestrationEvent(OrchestrationEventInstance domInstance) : base(domInstance)
 		{
 			_domInstance = domInstance ?? throw new ArgumentNullException(nameof(domInstance));
-			AcceptChanges();
+			CaptureSnapshot();
 		}
 
 		internal OrchestrationEvent(DomInstance eventInstance) : this(domInstance: new OrchestrationEventInstance(eventInstance))
 		{
+			WasPersisted = true;
 		}
+
+		internal bool WasPersisted { get; private set; }
 
 		internal static DomDefinitionId DomDefinition => SlcOrchestrationIds.Definitions.OrchestrationEvent;
 
@@ -287,7 +290,7 @@
 
 		internal OrchestrationEventConfiguration ToOrchestrationEventConfiguration(DomInstance configurationDomInstance)
 		{
-			return new OrchestrationEventConfiguration(_domInstance, new ConfigurationInstance(configurationDomInstance));
+			return new OrchestrationEventConfiguration(_domInstance, new ConfigurationInstance(configurationDomInstance)) { WasPersisted = WasPersisted };
 		}
 
 		internal void InternalSetState(EventState state)
@@ -400,6 +403,12 @@
 		}
 
 		internal void AcceptChanges()
+		{
+			WasPersisted = true;
+			CaptureSnapshot();
+		}
+
+		private void CaptureSnapshot()
 		{
 			_storedLifecycle = Lifecycle;
 			var pending = PendingPlanNotification;
