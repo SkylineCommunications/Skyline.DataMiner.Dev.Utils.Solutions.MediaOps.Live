@@ -127,6 +127,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				public static FieldDescriptorID NodeID { get; } = new FieldDescriptorID(new Guid("d2bda778-9710-4fcf-8d70-92dbfa26abb8"));
 				public static FieldDescriptorID PhaseLayoutFingerprint { get; } = new FieldDescriptorID(new Guid("de85109f-cb23-47b1-a45d-f6a6996a1d66"));
 				public static FieldDescriptorID ResumeSchedulerReference { get; } = new FieldDescriptorID(new Guid("7163ae60-78eb-401b-ad23-8cf18c06023a"));
+				public static FieldDescriptorID ResumeDispatchId { get; } = new FieldDescriptorID(new Guid("56bf63b7-dc68-4cbc-8fb1-ccae546875bf"));
 				public static FieldDescriptorID WaitStarted { get; } = new FieldDescriptorID(new Guid("6f3dd50a-33ed-4bae-8cb9-802b0c02687f"));
 				public static FieldDescriptorID ResumePhaseIndex { get; } = new FieldDescriptorID(new Guid("db5cee08-50ec-487e-811e-f1b93c332c4a"));
 				public static FieldDescriptorID ResumeTime { get; } = new FieldDescriptorID(new Guid("7c05f0e6-e7ad-488b-8703-844c7580d170"));
@@ -2650,6 +2651,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				else
 				{
 					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.NodePhasesInfo.PhaseLayoutFingerprint, (String)value);
+				}
+			}
+		}
+
+		public Guid? ResumeDispatchId
+		{
+			get => section.GetValue<Guid>(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId)?.Value;
+			set
+			{
+				if (value.HasValue)
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId, value.Value);
+				}
+				else
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId);
 				}
 			}
 		}

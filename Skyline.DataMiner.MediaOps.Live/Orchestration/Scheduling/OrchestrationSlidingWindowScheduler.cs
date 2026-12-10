@@ -42,12 +42,17 @@
 
 		public void SyncSchedulerWithWindow(IMediaOpsPlanHelper planHelper = null)
 		{
-			RemoveEventsBeforeWindow(planHelper);
+			var rearmError = RemoveEventsBeforeWindow(planHelper);
 			CreateOrUpdateAllEventsInWindow();
+			if (rearmError != null)
+			{
+				throw rearmError;
+			}
 		}
 
-		private void RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
+		private AggregateException RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
 		{
+			AggregateException rearmError = null;
 			if (planHelper != null)
 			{
 				_orchestrationCleanup.FailMissedInitialEvents(WindowBaseTime, planHelper, deferDelivery: true);
@@ -58,12 +63,13 @@
 			// A missed resume is not kept until it falls before the window: its event would stay in Configuring all that time.
 			if (planHelper != null)
 			{
-				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper, deferDelivery: true);
+				rearmError = _orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper, deferDelivery: true);
 				_orchestrationCleanup.FailInterruptedExecutions(WindowBaseTime);
 				new PlanFailureNotifier(_repository, planHelper).DeliverDue(WindowBaseTime);
 			}
 
 			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime);
+			return rearmError;
 		}
 
 		private void CreateOrUpdateAllEventsInWindow()

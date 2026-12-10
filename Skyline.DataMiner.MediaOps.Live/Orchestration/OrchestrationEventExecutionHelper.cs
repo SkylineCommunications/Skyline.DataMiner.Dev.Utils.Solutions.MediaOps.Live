@@ -97,8 +97,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			try
 			{
 				// The events of this run are left out: their due resumes were just run, also the late ones.
-				new OrchestrationCleanup(_events)
+				var error = new OrchestrationCleanup(_events)
 					.FailMissedResumes(DateTimeOffset.UtcNow, _planHelper, new HashSet<Guid>(handledEvents.Select(x => x.ID)));
+				if (error != null)
+				{
+					_api.Logger?.Error(error.Message, error);
+				}
 			}
 			catch (Exception)
 			{
@@ -410,9 +414,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 						continue;
 					}
 
-					using (var guard = OwnOrDeferResume(orchestrationEvent.ID, due))
+					using (OwnExecution(orchestrationEvent))
 					{
-						if (guard != null)
+						// Manual and legacy event-only calls cannot attest to delivery of any particular one-shot.
+						var current = _events.Read(orchestrationEvent.ID);
+						if (current != null && current.EventState != EventState.Draft && current.EventState != EventState.Confirmed)
 						{
 							await ResumeEventAsync(orchestrationEvent, taskScheduler, performanceTracker);
 						}
@@ -421,7 +427,31 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private PhaseExecutionGuard OwnOrDeferResume(Guid eventId, List<OrchestrationNodePhases> due)
+		internal void ResumeDispatchedPhase(OrchestrationNodePhases dispatched, PerformanceTracker tracker)
+		{
+			Guid eventId = dispatched.EventReference.ID;
+			OrchestrationEventConfiguration orchestrationEvent;
+			using (var guard = OwnOrDeferResume(eventId, dispatched))
+			{
+				if (guard == null)
+				{
+					return;
+				}
+
+				orchestrationEvent = _api.Orchestration.GetEventConfigurationsById(new[] { eventId }).SingleOrDefault();
+				if (orchestrationEvent == null)
+				{
+					return;
+				}
+
+				using var scheduler = new MediaOpsTaskScheduler();
+				ResumeEventAsync(orchestrationEvent, scheduler, tracker, dispatched.ResumeDispatchId).GetAwaiter().GetResult();
+			}
+
+			FailMissedResumesOfOtherEvents(new[] { orchestrationEvent });
+		}
+
+		private PhaseExecutionGuard OwnOrDeferResume(Guid eventId, OrchestrationNodePhases dispatched)
 		{
 			PhaseExecutionGuard guard = null;
 			_events.UpdateIf(eventId, current =>
@@ -432,17 +462,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					return false;
 				}
 
-				// Resume tasks dispatch by event ID. Record the due occurrences this dispatch saw,
-				// not a newer suspension of the same node. Never wait for execution under the write lease.
 				if (!_events.CanStoreDeferredResumes())
 				{
 					throw new InvalidOperationException("Run MediaOps Live setup before deferring a busy event's resume: the Deferred Resumes field is missing.");
 				}
 
 				var pending = current.DeferredResumes;
-				int before = pending.Count;
-				pending.UnionWith(due.Select(x => x.ResumeOccurrence));
-				if (pending.Count == before)
+				if (!pending.Add(dispatched.ResumeOccurrence))
 				{
 					return false;
 				}
@@ -453,9 +479,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			return guard;
 		}
 
-		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker)
+		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker, Guid? dispatchId = null)
 		{
-			List<OrchestrationNodePhases> dueResumes = GetDueResumes(orchestrationEvent.ID);
+			List<OrchestrationNodePhases> dueResumes = GetDueResumes(orchestrationEvent.ID, dispatchId);
 
 			if (!dueResumes.Any())
 			{
@@ -473,7 +499,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					ExecuteGlobalOrchestrationScriptEvent(orchestrationEvent, performanceTracker, resume: true);
 
 					// The global script can orchestrate nodes that were due as well. Those took over their resume and must not run a second time.
-					dueResumes = GetDueResumes(orchestrationEvent.ID);
+					dueResumes = GetDueResumes(orchestrationEvent.ID, dispatchId);
 				}
 				else if (globalResume != null)
 				{
@@ -529,12 +555,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId)
+		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId, Guid? dispatchId = null)
 		{
 			DateTimeOffset dueBefore = DateTimeOffset.UtcNow + ResumeDueMargin;
 
 			return _nodePhasesRepository.GetPendingResumes(eventId)
-				.Where(x => x.ResumeTime == null || x.ResumeTime <= dueBefore)
+				.Where(x => dispatchId.HasValue ? x.ResumeDispatchId == dispatchId : x.ResumeTime == null || x.ResumeTime <= dueBefore)
 				.ToList();
 		}
 

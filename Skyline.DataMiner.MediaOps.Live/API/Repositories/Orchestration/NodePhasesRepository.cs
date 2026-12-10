@@ -11,6 +11,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Tools;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
 
 	internal class NodePhasesRepository : Repository<OrchestrationNodePhases>
 	{
@@ -58,6 +59,27 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 				.ToList();
 		}
 
+		internal OrchestrationNodePhases GetDispatchedResume(Guid dispatchId)
+		{
+			var filter = DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId).Equal(dispatchId);
+			var match = ReadDom(filter).SingleOrDefault();
+			if (match == null)
+			{
+				return null;
+			}
+
+			var current = GetNodePhases(match.EventReference.ID, match.NodeId);
+			return current?.ResumeSchedulerReference != null && current.ResumeDispatchId == dispatchId ? current : null;
+		}
+
+		internal IEnumerable<ScheduledTaskId> GetReferencedResumeTasks(IEnumerable<ScheduledTaskId> tasks)
+		{
+			var field = DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeSchedulerReference);
+			return FilterQueryExecutor.RetrieveFilteredItems(tasks, id => field.Equal(id.ToString()), filter => ReadDom(filter))
+				.Select(x => new { EventId = x.EventReference.ID, x.NodeId }).Distinct()
+				.Select(x => GetNodePhases(x.EventId, x.NodeId)?.ResumeSchedulerReference);
+		}
+
 		/// <summary>
 		/// Gets the nodes of all events that wait for a resume that was due before the given time.
 		/// </summary>
@@ -90,6 +112,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestrati
 			OrchestrationNodePhases current = GetNodePhases(observed.EventReference.ID, observed.NodeId);
 
 			if (current?.ResumeSchedulerReference == null
+				|| current.ResumeDispatchId != observed.ResumeDispatchId
 				|| current.ResumeSchedulerReference != observed.ResumeSchedulerReference
 				|| current.ResumeTime != observed.ResumeTime)
 			{

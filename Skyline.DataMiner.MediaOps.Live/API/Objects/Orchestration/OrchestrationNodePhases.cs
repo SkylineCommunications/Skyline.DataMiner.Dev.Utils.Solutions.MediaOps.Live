@@ -39,7 +39,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
 
 		internal static DomDefinitionId DomDefinition => SlcOrchestrationIds.Definitions.OrchestrationNodePhases;
 
-		internal string ResumeOccurrence => FormattableString.Invariant($"{ID:N}:{ResumeSchedulerReference}:{ResumeTime?.UtcDateTime.Ticks}");
+		internal string ResumeOccurrence => ResumeDispatchId?.ToString("N") ??
+			FormattableString.Invariant($"{ID:N}:{ResumeSchedulerReference}:{ResumeTime?.UtcDateTime.Ticks}");
+
+		internal Guid? ResumeDispatchId
+		{
+			get => _domInstance.NodePhasesInfo.ResumeDispatchId;
+			set => _domInstance.NodePhasesInfo.ResumeDispatchId = value;
+		}
 
 		public ApiObjectReference<OrchestrationJobInfo> JobInfoReference
 		{
@@ -111,6 +118,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
 			set
 			{
 				_domInstance.NodePhasesInfo.ResumeSchedulerReference = value?.ToString();
+				if (value == null)
+				{
+					ResumeDispatchId = null;
+				}
 			}
 		}
 

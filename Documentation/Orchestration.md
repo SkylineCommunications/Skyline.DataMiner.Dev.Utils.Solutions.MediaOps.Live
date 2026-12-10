@@ -149,6 +149,8 @@ The one-minute check also finds interrupted executions: a `Configuring` event mu
 than five minutes, have no pending node or global resume, and have no execution owner. A waiting node with a
 future resume is left alone. A resume that fired but found the event busy is rescheduled on its original Agent
 once the checker can acquire the event lock. A resume that never fired is failed before its scheduler reference is cleared.
+If an Agent cannot schedule a replacement, that one-shot remains pending for the next check. The checker
+continues with other resumes, interrupted events, and PLAN deliveries before reporting the rearm errors.
 To run the same check manually, execute `ORC-AS-SlidingWindowScheduler` with `Mode` set to `missed-events`.
 
 The detector and execution use the same event lease on `MOL Lock Manager`. Execution saves `Configuring` before
@@ -192,10 +194,13 @@ not participate in this protocol; upgrade all writers together. Scripts compiled
 check can use the updated library without recompilation.
 
 The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
-six-hour sliding window task. Run setup after upgrading to install the `Deferred Resumes` event field and create the check. It is not a startup hook; availability
+six-hour sliding window task. Run setup after upgrading to install the `Deferred Resumes` event field, the
+`Resume Dispatch ID` node-phase field, and the check. Deploy the event orchestration script that forwards
+scheduled UTC ticks to `ExecuteScheduledEvents` before creating new resume tasks. The check is not a startup hook; availability
 depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original
 scheduled time and will fail, rather than execute, if they start more than five minutes late. Manual execution and
-resume tasks retain their existing behavior. Setup updates future initial tasks to carry their original time, but leaves
+legacy event-only resume tasks keep their event-wide behavior. They cannot identify a fired one-shot and do not
+record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, but leaves
 nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
 cannot distinguish a short outage from normal startup delay.
 
@@ -871,8 +876,10 @@ The event stays `Configuring` as long as one of its node or global scripts waits
 The execution that ends the last wait sets the event to `Completed` or `Failed`, sets the orchestration duration, and reports the result to MediaOps Plan.
 When a phase fails while other nodes still wait, the event fails right away and the other nodes continue their waits. An event that already failed or was cancelled keeps its state.
 Resume tasks for different nodes can fire at the same time, but their event executions are serialized.
-A task that finds the event busy records the pending resumes it would have handled and returns. The one-minute
-check re-arms only those that still match their original task and due time, without restarting the wait or its timeout.
+Each new resume task carries a unique dispatch ID for one node or global wait. If the event is busy, the task
+records only its own delivery. A sibling due at the same time is not counted as delivered. The one-minute
+check re-arms only the matching occurrence, without restarting the wait or its timeout. A replaced task's ID
+cannot dispatch its successor, even if Scheduler reuses the task number or due time.
 The sliding window removes the spent one-shot once no node references it.
 
 ### Trigger an event again

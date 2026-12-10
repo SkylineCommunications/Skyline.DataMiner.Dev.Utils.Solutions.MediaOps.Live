@@ -62,16 +62,10 @@
 		{
 			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
 
-			foreach (IGrouping<Guid, ScheduledTaskId> tasksOfEvent in resumeScheduler.GetResumeTasksBefore(time).GroupBy(x => x.Value, x => x.Key))
+			var tasks = resumeScheduler.GetResumeTasksBefore(time);
+			foreach (var task in tasks.Except(_repository.NodePhases.GetReferencedResumeTasks(tasks)))
 			{
-				HashSet<ScheduledTaskId> referenced = _repository.NodePhases.GetPendingResumes(tasksOfEvent.Key)
-					.Select(x => x.ResumeSchedulerReference)
-					.ToHashSet();
-
-				foreach (ScheduledTaskId taskId in tasksOfEvent.Where(x => !referenced.Contains(x)))
-				{
-					resumeScheduler.DeleteResumeTask(taskId);
-				}
+				resumeScheduler.DeleteResumeTask(task);
 			}
 		}
 
@@ -171,7 +165,7 @@
 		/// <param name="planHelper">The MediaOps.PLAN helper to report the failed events to.</param>
 		/// <param name="excludedEventIds">Events to leave alone, because the caller resumes them itself.</param>
 		/// <param name="deferDelivery">Record failures for the caller's single shared delivery batch.</param>
-		internal void FailMissedResumes(DateTimeOffset now, IMediaOpsPlanHelper planHelper, ICollection<Guid> excludedEventIds = null, bool deferDelivery = false)
+		internal AggregateException FailMissedResumes(DateTimeOffset now, IMediaOpsPlanHelper planHelper, ICollection<Guid> excludedEventIds = null, bool deferDelivery = false)
 		{
 			if (planHelper == null)
 			{
@@ -180,6 +174,7 @@
 
 			var resumeScheduler = new OrchestrationResumeScheduler(_repository.Connection);
 			bool recorded = false;
+			var rearmErrors = new List<Exception>();
 
 			var candidates = _repository.NodePhases.GetOverdueResumes(now - MissedResumeGrace).Select(x => x.EventReference.ID).Distinct();
 			if (excludedEventIds == null)
@@ -252,7 +247,16 @@
 				var replacements = new List<OrchestrationNodePhases>();
 				foreach (var resume in deferred)
 				{
-					RearmDeferredResume(eventId, resume, replacements);
+					try
+					{
+						RearmDeferredResume(eventId, resume, replacements);
+					}
+					catch (Exception ex) when (!(ex is OperationCanceledException))
+					{
+						// Keep this receipt retryable without preventing other nodes or jobs from recovering.
+						observed.Remove(resume.ResumeOccurrence);
+						rearmErrors.Add(new InvalidOperationException($"Could not rearm event '{eventId}', node '{resume.NodeId}' on Agent {resume.ResumeSchedulerReference.DmaId}: {ex.Message}", ex));
+					}
 				}
 
 				// A failed handoff retains its receipt. A consumed or replaced phase no longer matches it.
@@ -276,6 +280,8 @@
 			{
 				new PlanFailureNotifier(_repository, planHelper).DeliverDue(now);
 			}
+
+			return rearmErrors.Count == 0 ? null : new AggregateException("Some phase resumes could not be rearmed; they will be retried.", rearmErrors);
 		}
 
 		private void RearmDeferredResume(Guid eventId, OrchestrationNodePhases observed, List<OrchestrationNodePhases> replacements)
@@ -290,7 +296,9 @@
 			var scheduler = new OrchestrationResumeScheduler(_repository.Connection, oldTask.DmaId);
 			// Scheduler has second precision. Use the same timestamp for the task, phase and receipt.
 			var retryTime = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 15);
-			current.ResumeSchedulerReference = scheduler.ScheduleResume(eventId, retryTime);
+			var dispatchId = Guid.NewGuid();
+			current.ResumeSchedulerReference = scheduler.ScheduleResume(eventId, dispatchId, retryTime);
+			current.ResumeDispatchId = dispatchId;
 			current.ResumeTime = retryTime;
 
 			// Protect either side of the handoff if the checker stops between the two DOM writes.

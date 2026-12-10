@@ -71,7 +71,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			return new ResumePoint(_nodePhases.ResumePhaseIndex.Value, _nodePhases.WaitStarted.Value);
 		}
 
-		internal void SaveSuspension(ResumePoint suspendedAt, DateTimeOffset resumeTime, ScheduledTaskId resumeTask)
+		internal void SaveSuspension(ResumePoint suspendedAt, DateTimeOffset resumeTime, ScheduledTaskId resumeTask, Guid dispatchId)
 		{
 			Write(nodePhases =>
 			{
@@ -79,6 +79,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				nodePhases.WaitStarted = suspendedAt.WaitStarted;
 				nodePhases.ResumeTime = resumeTime;
 				nodePhases.ResumeSchedulerReference = resumeTask;
+				nodePhases.ResumeDispatchId = dispatchId;
 
 				ApplyLayout(nodePhases);
 			});

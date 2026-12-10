@@ -34,8 +34,9 @@ public abstract class MissedOrchestrationChecker
 		var now = DateTimeOffset.UtcNow;
 		var cleanup = new OrchestrationCleanup(_orchestrationEventRepository);
 		cleanup.FailMissedInitialEvents(now, mediaOpsPlanHelper, deferDelivery: true);
-		cleanup.FailMissedResumes(now, mediaOpsPlanHelper, deferDelivery: true);
+		var rearmError = cleanup.FailMissedResumes(now, mediaOpsPlanHelper, deferDelivery: true);
 		cleanup.FailInterruptedExecutions(now);
-		return new PlanFailureNotifier(_orchestrationEventRepository, mediaOpsPlanHelper).DeliverDue(now);
+		var result = new PlanFailureNotifier(_orchestrationEventRepository, mediaOpsPlanHelper).DeliverDue(now);
+		return rearmError == null ? result : throw rearmError;
 	}
 }

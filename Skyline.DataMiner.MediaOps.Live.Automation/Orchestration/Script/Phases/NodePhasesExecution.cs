@@ -36,10 +36,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 			}
 
 			ScheduledTaskId resumeTask;
+			var dispatchId = Guid.NewGuid();
 
 			try
 			{
-				resumeTask = resumeScheduler.ScheduleResume(eventId, result.ResumeTime.Value);
+				resumeTask = resumeScheduler.ScheduleResume(eventId, dispatchId, result.ResumeTime.Value);
 			}
 			catch (Exception e) when (!PhaseRunner.IsAbort(e))
 			{
@@ -52,7 +53,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Automation.Orchestration.Scr
 				return PhaseRunResult.Failure(failure);
 			}
 
-			store.SaveSuspension(result.SuspendedAt, result.ResumeTime.Value, resumeTask);
+			store.SaveSuspension(result.SuspendedAt, result.ResumeTime.Value, resumeTask, dispatchId);
 
 			return result;
 		}

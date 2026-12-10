@@ -556,10 +556,10 @@ public class OrchestrationHelper : MissedOrchestrationChecker
 	}
 
 	/// <summary>
-	///     Executes an initial scheduled occurrence, or fails it when it is beyond the scheduler startup grace period.
-	///     Events that have changed state or scheduled time are left untouched. This is not an atomic claim.
+	///     Dispatches a scheduled occurrence. An initial task targets event IDs; a phase resume targets its one-shot dispatch ID.
+	///     Only an initial occurrence is failed for starting beyond the scheduler startup grace period.
 	/// </summary>
-	/// <param name="orchestrationIds">The event IDs recorded in the scheduled task.</param>
+	/// <param name="orchestrationIds">The target IDs recorded in the scheduled task.</param>
 	/// <param name="scheduledTime">The scheduled time recorded in that task.</param>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
 	/// <param name="settings">Additional orchestration settings.</param>
@@ -591,9 +591,27 @@ public class OrchestrationHelper : MissedOrchestrationChecker
 			return;
 		}
 
-		List<OrchestrationEvent> events = _orchestrationEventRepository.GetEventsById(eventIds)
+		var targets = _orchestrationEventRepository.GetEventsById(eventIds).ToList();
+		foreach (Guid dispatchId in eventIds.Except(targets.Select(e => e.ID)))
+		{
+			var resume = _nodePhasesRepository.GetDispatchedResume(dispatchId);
+			if (resume?.ResumeTime?.ToUnixTimeSeconds() != scheduledTime.ToUnixTimeSeconds())
+			{
+				continue;
+			}
+
+			using var collector = new PerformanceCollector(PerformanceLoggerFactory.Create("ORC-ResumeScheduledPhase"));
+			using var tracker = new PerformanceTracker(collector);
+			new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).ResumeDispatchedPhase(resume, tracker);
+		}
+
+		List<OrchestrationEvent> events = targets
 			.Where(e => e.EventState == EventState.Confirmed && e.EventTime == scheduledTime)
 			.ToList();
+		if (events.Count == 0)
+		{
+			return;
+		}
 
 		DateTimeOffset cutoff = now - OrchestrationCleanup.MissedInitialEventGrace;
 		if (scheduledTime >= cutoff)
