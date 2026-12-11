@@ -866,6 +866,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.Level Destination { get; set; }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.Level Source { get; set; }
     }
+    public sealed class MissedOrchestrationCheckResult
+    {
+        public int Delivered { get; }
+        public System.Collections.Generic.IReadOnlyList<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.PendingPlanNotification> FailedDeliveries { get; }
+        public System.DateTimeOffset? OldestPending { get; }
+        public int Pending { get; }
+    }
     public class NodeConfiguration
     {
         public NodeConfiguration() { }
@@ -970,6 +977,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration
     {
         public OrchestrationSettings() { }
         public System.TimeSpan Timeout { get; set; }
+    }
+    public sealed class PendingPlanNotification
+    {
+        public int Attempts { get; }
+        public System.DateTimeOffset? Created { get; }
+        public System.Guid EventId { get; }
+        public string LastError { get; }
+        public System.DateTimeOffset? NextAttempt { get; }
+        public string Occurrence { get; }
     }
 }
 namespace Skyline.DataMiner.Solutions.MediaOps.Live.API.Querying
@@ -1644,7 +1660,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Mediation.InterApp.Messages
 }
 namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 {
-    public class OrchestrationHelper
+    public abstract class MissedOrchestrationChecker
+    {
+        public void FailMissedScheduledEvents(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
+    }
+    public class OrchestrationHelper : Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.MissedOrchestrationChecker
     {
         public Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper.OrchestrationScriptInfoHelper Scripts { get; }
         public void DeleteJob(Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJob job) { }
@@ -1660,6 +1680,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
         public System.Threading.Tasks.Task ExecuteEventsNowAsync(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds, Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper, Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationSettings settings = null) { }
         public void ExecuteEventsNowInBackground(System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationEvent> orchestrationEvents) { }
         public void ExecuteEventsNowInBackground(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds) { }
+        public void ExecuteScheduledEvents(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds, System.DateTimeOffset scheduledTime, Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper, Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationSettings settings = null) { }
+        public new Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.MissedOrchestrationCheckResult FailMissedScheduledEvents(Skyline.DataMiner.Solutions.MediaOps.Live.Plan.IMediaOpsPlanHelper mediaOpsPlanHelper) { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJobConfiguration> GetAllJobConfigurations() { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJob> GetAllJobs() { }
         public System.Collections.Generic.IEnumerable<Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationEvent> GetAllOrchestrationEventsInTimeRange(System.DateTime start, System.DateTime end) { }
@@ -1683,6 +1705,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
         public void RetryEventsInBackground(System.Collections.Generic.IEnumerable<System.Guid> orchestrationIds) { }
         public void SaveOrchestrationJob(Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJob job) { }
         public void SaveOrchestrationJobConfiguration(Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJobConfiguration job) { }
+        public void SaveOrchestrationJobConfigurationPreservingEvents(Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration.OrchestrationJobConfiguration job, System.Collections.Generic.IEnumerable<System.Guid> preservedEventIds) { }
         public void SetupSlidingWindowSchedulerTasks() { }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions.OrchestrationEventPhasesSubscription SubscribeOnEventPhases() { }
         public Skyline.DataMiner.Solutions.MediaOps.Live.API.Subscriptions.OrchestrationEventPhasesSubscription SubscribeOnEventPhases(System.Guid eventId) { }

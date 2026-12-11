@@ -40,6 +40,12 @@
 							Key = 2,
 							Value = JsonConvert.SerializeObject(orchestrationSchedulerTask.OrchestrationEventIds),
 						},
+						new AutomationScriptInstanceInfo
+						{
+							IsValue = true,
+							Key = 3,
+							Value = orchestrationSchedulerTask.DateTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
+						},
 					},
 					Options = 0,
 				},
@@ -69,9 +75,9 @@
 			}
 
 			TaskName = generalInfo[0];
-			StartTime = DateTime.SpecifyKind(DateTime.ParseExact(generalInfo[1], "yyyy-MM-dd", CultureInfo.InvariantCulture), DateTimeKind.Local) +
+			StartTime = (String.IsNullOrEmpty(generalInfo[1]) ? DateTime.Today : DateTime.SpecifyKind(DateTime.ParseExact(generalInfo[1], "yyyy-MM-dd", CultureInfo.InvariantCulture), DateTimeKind.Local)) +
 			            TimeSpan.ParseExact(generalInfo[3], @"hh\:mm\:ss", CultureInfo.InvariantCulture);
-			EndTime = DateTime.SpecifyKind(DateTime.ParseExact(generalInfo[2], "yyyy-MM-dd", CultureInfo.InvariantCulture), DateTimeKind.Local);
+			EndTime = String.IsNullOrEmpty(generalInfo[2]) ? DateTime.MaxValue : DateTime.SpecifyKind(DateTime.ParseExact(generalInfo[2], "yyyy-MM-dd", CultureInfo.InvariantCulture), DateTimeKind.Local);
 			RepetitionType = ParseTaskType(generalInfo[4]);
 			RepetitionInterval = generalInfo[5];
 			Repetitions = String.IsNullOrEmpty(generalInfo[6]) ? 0 : Convert.ToInt32(generalInfo[6]);

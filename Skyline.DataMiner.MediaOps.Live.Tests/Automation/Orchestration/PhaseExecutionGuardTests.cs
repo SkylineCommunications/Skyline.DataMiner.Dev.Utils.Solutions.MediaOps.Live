@@ -21,6 +21,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting.Simulation;
 
@@ -36,13 +37,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 		[TestMethod]
 		public void PhaseExecutionGuard_SecondExecutionForTheSameNode_IsRefusedUntilTheFirstReleases()
 		{
-			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var guard));
-			Assert.IsFalse(PhaseExecutionGuard.TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var refused));
+			Assert.IsTrue(TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var guard));
+			Assert.IsFalse(TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var refused));
 			Assert.IsNull(refused);
 
 			guard.Dispose();
 
-			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var next));
+			Assert.IsTrue(TryAcquire(_engine, _jobInfoId, _eventId, "node-a", out var next));
 			next.Dispose();
 		}
 
@@ -131,7 +132,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 			foreach (IConnection connection in new[] { null, new Mock<IConnection>().Object })
 			{
 				var exception = Assert.ThrowsExactly<InvalidOperationException>(
-					() => PhaseExecutionGuard.TryAcquire(CreateEngine(connection), _jobInfoId, _eventId, "node-a", out _));
+					() => TryAcquire(CreateEngine(connection), _jobInfoId, _eventId, "node-a", out _));
 
 				StringAssert.Contains(exception.Message, PhaseExecutionGuard.LockManagerElementName);
 			}
@@ -230,8 +231,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests.Automation.Orchestrati
 
 		private PhaseExecutionGuard Acquire(Guid jobInfoId, Guid eventId, string nodeId)
 		{
-			Assert.IsTrue(PhaseExecutionGuard.TryAcquire(_engine, jobInfoId, eventId, nodeId, out var guard));
+			Assert.IsTrue(TryAcquire(_engine, jobInfoId, eventId, nodeId, out var guard));
 			return guard;
+		}
+
+		private static bool TryAcquire(IEngine engine, Guid jobInfoId, Guid eventId, string nodeId, out PhaseExecutionGuard guard)
+		{
+			return PhaseExecutionGuard.TryAcquire(engine.GetUserConnection(), engine.Timeout, engine.GenerateInformation, jobInfoId, eventId, nodeId, out guard);
 		}
 
 		private static IEngine CreateEngine(IConnection connection)

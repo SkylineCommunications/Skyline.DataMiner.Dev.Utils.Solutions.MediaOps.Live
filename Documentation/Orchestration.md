@@ -133,6 +133,77 @@ orchestrationJobConfiguration.OrchestrationEvents.Add(orchestrationEventConfigur
 api.Orchestration.SaveOrchestrationJobConfiguration(orchestrationJobConfiguration);
 ```
 
+To update a job without changing specific existing events, use
+`SaveOrchestrationJobConfigurationPreservingEvents` with their IDs. The stored events are used for event-order
+validation and are not saved or rescheduled; edits to them in the supplied configuration are ignored. This also allows
+an unchanged, overdue Confirmed event to be retained while other events are updated. The method does not detect or
+retry missed orchestration.
+
+### Missed scheduled events
+
+The sliding window synchronization with a Plan helper marks an event as Failed when it is still Confirmed more
+than five minutes after its scheduled time. The failure message indicates that an Agent outage or delayed execution
+may be responsible; it does not assert that an outage occurred. The event is not automatically retried.
+
+The one-minute check also finds interrupted executions: a `Configuring` event must have been unchanged for more
+than five minutes, have no pending node or global resume, and have no execution owner. A waiting node with a
+future resume is left alone. A resume that fired but found the event busy is rescheduled on its original Agent
+once the checker can acquire the event lock. A resume that never fired is failed before its scheduler reference is cleared.
+If an Agent cannot schedule a replacement, that one-shot remains pending for the next check. The checker
+continues with other resumes, interrupted events, and PLAN deliveries before reporting the rearm errors.
+To run the same check manually, execute `ORC-AS-SlidingWindowScheduler` with `Mode` set to `missed-events`.
+
+The detector and execution use the same event lease on `MOL Lock Manager`. Execution saves `Configuring` before
+running scripts or connections, and saves the outcome before releasing ownership. After a crash the check waits for
+the owner's lease to expire (one hour or the configured timeout, whichever is longer, plus one minute).
+The Lock Manager is not a fencing service: a restart loses leases, and an execution that outlives its lease is
+not protected. Verify the actual outcome before manually retrying an interrupted event.
+
+#### Reporting missed failures to MediaOps.PLAN
+
+A missed initial event, a late scheduled execution, and a missed resume save the failure together with a pending
+notification for MediaOps.PLAN on the event, as does an interrupted execution. When MediaOps.PLAN does not confirm delivery,
+the notification stays pending on the event and the one-minute check (`FailMissedScheduledEvents`) delivers it again.
+This survives a crash of the script or a DataMiner Agent restart between saving the failure and notifying MediaOps.PLAN.
+
+- Only the notification is retried. The orchestration is never executed again by this mechanism.
+- MediaOps.PLAN records the failure as an orchestration error on the job. The job lifecycle state isn't changed.
+- Delivery is at least once. When the check stops after MediaOps.PLAN received the failure but before the
+  confirmation is saved, the failure is delivered again, which MediaOps.PLAN handles as an update of the same error.
+- Each delivery reports the current failure of the event, so a retry can't overwrite a newer error.
+- Failed deliveries are retried after 1 minute, doubling up to once per hour. They are never discarded.
+- A legacy `IMediaOpsPlanHelper` can send an update but cannot confirm it. The check reports this as a failed
+  delivery and keeps the notification pending; use the reporting adapter from `GetMediaOpsPlanHelper()` to confirm it.
+- Each check attempts at most 50 deliveries, including newly discovered failures, oldest due first.
+- A retry keeps its pending notification while `Configuring`. Once the retry finishes, the check reports its current
+  terminal result (success or failure) until PLAN confirms it; it does not send the obsolete failure.
+- Events of type `Other` have no MediaOps.PLAN job state and don't keep a pending notification.
+- Failures recorded before upgrading aren't backfilled. If the required fields are missing, the check reports a
+  setup error and leaves the missed occurrence discoverable instead of recording a failure it cannot deliver.
+- A notification whose MediaOps.PLAN job can't be found stays pending. Restore the job or correct its reference
+  so that the next delivery can succeed.
+
+`FailMissedScheduledEvents` returns a `MissedOrchestrationCheckResult`: the number of notifications delivered during the
+run, the ones that failed with their last error and attempt count, the number still pending, and when the oldest
+pending failure was recorded.
+
+DevPack writers compare the stored lifecycle and preserve the stored notification under a separate, short event-write
+lease. A stale writer that would overwrite a different lifecycle must reload before saving. Acknowledgment edits the
+current event only if the occurrence and the reported outcome still match. Direct DOM writes and older DevPacks do
+not participate in this protocol; upgrade all writers together. Scripts compiled against the original `void`
+check can use the updated library without recompilation.
+
+The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
+six-hour sliding window task. Run setup after upgrading to install the `Deferred Resumes` event field, the
+`Resume Dispatch ID` node-phase field, and the check. Deploy the event orchestration script that forwards
+scheduled UTC ticks to `ExecuteScheduledEvents` before creating new resume tasks. The check is not a startup hook; availability
+depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original
+scheduled time and will fail, rather than execute, if they start more than five minutes late. Manual execution and
+legacy event-only resume tasks keep their event-wide behavior. They cannot identify a fired one-shot and do not
+record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, but leaves
+nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
+cannot distinguish a short outage from normal startup delay.
+
 ## Scheduling events
 
 ### On saving a job
@@ -144,6 +215,7 @@ If at any point, a job and its events are updated, the scheduling will be update
 
 If needed, an event can also be executed immediately, regardless of its scheduled time. The executed event can also be a completely new event that is not yet part of a job.
 If the executed event was already scheduled in the future, the scheduled instance will be removed.
+A previously stored event that is deleted before dispatch is not recreated or executed.
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
@@ -186,7 +258,9 @@ api.Orchestration.RetryEventsInBackground(new List<Guid> { orchestrationEvent.ID
 - The events are saved as 'Configuring' right away, and the `ORC-AS-EventRetry` script is launched as a deferred task to run them. Read the events to follow their state.
 - Because the events are 'Configuring' as soon as the call returns, a second retry before they ended throws an `InvalidOperationException`.
   Two calls for the same event at the very same moment can still both pass this check.
-- When the script can't be launched, the events get their previous state back. When it is launched but never runs, for example because it isn't installed, the events stay 'Configuring'.
+- If claiming an event fails or the script can't be launched, earlier unchanged claims are restored to their
+  previous state and failure reason. When the script is launched but never runs,
+  the missed-events check detects the abandoned `Configuring` event.
 
 ## Orchestration Configurations
 
@@ -786,7 +860,7 @@ When it's 10 seconds or more away, the script ends and a scheduler task resumes 
 - When a node script doesn't take over its pending resume, for example because the script no longer exists or fails before its phases run, the resume is removed once that script ends.
   The node then no longer waits, so the event can end. The sliding window cleanup also removes past resume tasks that no node waits for anymore.
 - A resume that never ran, for example because the DataMiner Agent was down at that moment, fails the event once it's more than 5 minutes overdue:
-  "The orchestration of node 'x' was not resumed: the resume that was due at 2026-11-06 10:15:00Z did not run.". The event is reported to MediaOps.PLAN, and can be retried.
+  "The orchestration of node 'x' was not resumed: the resume that was due at 2026-11-06 10:15:00Z did not run.". The event can be retried, and notification to MediaOps Plan is attempted as described under [Missed scheduled events](#missed-scheduled-events).
   This is checked after every execution of orchestration events, for the events that execution didn't handle itself, and by `SyncCurrentSlidingWindow(IMediaOpsPlanHelper)`.
   The overload without a MediaOps.PLAN helper keeps such resumes.
 - A resumed execution continues at the wait, without evaluating the earlier phases again.
@@ -801,7 +875,12 @@ Waiting in another process happens for phases of an event. In other executions, 
 The event stays `Configuring` as long as one of its node or global scripts waits for a resume.
 The execution that ends the last wait sets the event to `Completed` or `Failed`, sets the orchestration duration, and reports the result to MediaOps Plan.
 When a phase fails while other nodes still wait, the event fails right away and the other nodes continue their waits. An event that already failed or was cancelled keeps its state.
-Several executions of the same event can run at the same time, for example the resumes of two nodes that wait. A failure saved by one of them is never overwritten by another one that succeeds.
+Resume tasks for different nodes can fire at the same time, but their event executions are serialized.
+Each new resume task carries a unique dispatch ID for one node or global wait. If the event is busy, the task
+records only its own delivery. A sibling due at the same time is not counted as delivered. The one-minute
+check re-arms only the matching occurrence, without restarting the wait or its timeout. A replaced task's ID
+cannot dispatch its successor, even if Scheduler reuses the task number or due time.
+The sliding window removes the spent one-shot once no node references it.
 
 ### Trigger an event again
 

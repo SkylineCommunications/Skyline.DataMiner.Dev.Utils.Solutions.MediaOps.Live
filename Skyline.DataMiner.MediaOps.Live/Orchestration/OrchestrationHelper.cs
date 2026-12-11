@@ -19,39 +19,35 @@ using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.ScriptHelper;
 using Skyline.DataMiner.Net.Messages.SLDataGateway;
 using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
+using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 
 /// <summary>
 /// Exposes API methods to interact with and orchestrate MediaOps Live Orchestration events.
 /// </summary>
-public class OrchestrationHelper
+public class OrchestrationHelper : MissedOrchestrationChecker
 {
 	private readonly MediaOpsLiveApi _api;
+	private readonly Func<DateTimeOffset> _utcNow;
 	private readonly ConfigurationRepository _configurationRepository;
-	private readonly OrchestrationEventRepository _orchestrationEventRepository;
 	private readonly JobInfoRepository _jobInfoRepository;
 	private readonly NodePhasesRepository _nodePhasesRepository;
 	private readonly NodeContextValueRepository _nodeContextValueRepository;
-	private readonly OrchestrationSlidingWindowScheduler _slidingWindowScheduler;
 
 	/// <summary>
 	///     Initializes a new instance of the <see cref="OrchestrationHelper" /> class.
 	/// </summary>
 	/// <param name="helper">Orchestration helper.</param>
 	/// <param name="api">Api that calls the repository.</param>
-	internal OrchestrationHelper(SlcOrchestrationHelper helper, MediaOpsLiveApi api)
+	/// <param name="utcNow">The clock used to anchor each sliding-window operation.</param>
+	internal OrchestrationHelper(SlcOrchestrationHelper helper, MediaOpsLiveApi api, Func<DateTimeOffset> utcNow = null) : base(api)
 	{
 		_api = api;
+		_utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
 
-		_orchestrationEventRepository = new OrchestrationEventRepository(api);
 		_configurationRepository = new ConfigurationRepository(api);
 		_jobInfoRepository = new JobInfoRepository(api);
 		_nodePhasesRepository = new NodePhasesRepository(api);
 		_nodeContextValueRepository = new NodeContextValueRepository(api);
-
-		_slidingWindowScheduler = new OrchestrationSlidingWindowScheduler(
-			_orchestrationEventRepository,
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Past),
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Future));
 
 		Scripts = new OrchestrationScriptInfoHelper(api);
 	}
@@ -65,19 +61,28 @@ public class OrchestrationHelper
 	internal NodeContextValueRepository NodeContextValues => _nodeContextValueRepository;
 
 	/// <summary>
+	///     Fails confirmed initial events that remain overdue beyond the scheduler startup grace period,
+	///     and reports recorded failures that MediaOps.PLAN did not confirm yet.
+	///     This does not rebuild the sliding window or execute orchestration.
+	/// </summary>
+	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper used to report failures.</param>
+	/// <returns>The deliveries of this run and the failures that still need to be reported to MediaOps.PLAN.</returns>
+	public new MissedOrchestrationCheckResult FailMissedScheduledEvents(IMediaOpsPlanHelper mediaOpsPlanHelper)
+		=> RunMissedEventsCheck(mediaOpsPlanHelper);
+
+	/// <summary>
 	///     Executes a sync for the current timing window (default 1 hour in the past and 12 hours into the future).
 	///     This consists of deleting past orchestration tasks and prepare tasks for upcoming events.
 	/// </summary>
 	[Obsolete("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(IMediaOpsPlanHelper).")]
 	public void SyncCurrentSlidingWindow()
 	{
-		_slidingWindowScheduler.SyncSchedulerWithWindow();
+		CreateSlidingWindowScheduler().SyncSchedulerWithWindow();
 	}
 
 	/// <summary>
 	///     Executes a sync for the current timing window (default 1 hour in the past and 12 hours into the future).
-	///     Next to deleting past orchestration tasks and preparing tasks for upcoming events, it fails the events of which a resume of a waiting node
-	///     was due more than 5 minutes ago but never ran, and reports them to MediaOps.PLAN.
+	///     Also fails confirmed events and waiting-node resumes overdue by more than five minutes and reports them to MediaOps.PLAN.
 	/// </summary>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
 	public void SyncCurrentSlidingWindow(IMediaOpsPlanHelper mediaOpsPlanHelper)
@@ -87,7 +92,7 @@ public class OrchestrationHelper
 			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
 		}
 
-		_slidingWindowScheduler.SyncSchedulerWithWindow(mediaOpsPlanHelper);
+		CreateSlidingWindowScheduler().SyncSchedulerWithWindow(mediaOpsPlanHelper);
 	}
 
 	/// <summary>
@@ -98,17 +103,12 @@ public class OrchestrationHelper
 	[Obsolete("Pass an IMediaOpsPlanHelper to SyncCurrentSlidingWindow(DateTimeOffset, IMediaOpsPlanHelper).")]
 	public void SyncCurrentSlidingWindow(DateTimeOffset baseTime)
 	{
-		new OrchestrationSlidingWindowScheduler(
-			_orchestrationEventRepository,
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Past),
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Future),
-			baseTime).SyncSchedulerWithWindow();
+		CreateSlidingWindowScheduler(baseTime).SyncSchedulerWithWindow();
 	}
 
 	/// <summary>
 	///     Executes a sync for a timing window anchored at the given base time (1 hour in the past and 12 hours into the future from that base time).
-	///     Next to deleting orchestration tasks before the window start and preparing tasks for upcoming events, it fails the events of which a resume
-	///     of a waiting node was due more than 5 minutes before the base time but never ran, and reports them to MediaOps.PLAN.
+	///     Also fails confirmed events and waiting-node resumes overdue by more than five minutes before the base time and reports them to MediaOps.PLAN.
 	/// </summary>
 	/// <param name="baseTime">The base time to anchor the sliding window to.</param>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
@@ -119,12 +119,14 @@ public class OrchestrationHelper
 			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
 		}
 
-		new OrchestrationSlidingWindowScheduler(
-			_orchestrationEventRepository,
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Past),
-			TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Future),
-			baseTime).SyncSchedulerWithWindow(mediaOpsPlanHelper);
+		CreateSlidingWindowScheduler(baseTime).SyncSchedulerWithWindow(mediaOpsPlanHelper);
 	}
+
+	private OrchestrationSlidingWindowScheduler CreateSlidingWindowScheduler(DateTimeOffset? baseTime = null) => new(
+		_orchestrationEventRepository,
+		TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Past),
+		TimeSpan.FromHours(Constants.SchedulerSlidingWindowRangeHours_Future),
+		baseTime ?? _utcNow());
 
 	/// <summary>
 	///     Creates a recurring scheduled task to prepare orchestration tasks in a sliding window manner.
@@ -132,7 +134,7 @@ public class OrchestrationHelper
 	/// </summary>
 	public void SetupSlidingWindowSchedulerTasks()
 	{
-		_slidingWindowScheduler.SetupSchedulerTasks();
+		CreateSlidingWindowScheduler().SetupSchedulerTasks();
 	}
 
 	/// <summary>
@@ -411,10 +413,60 @@ public class OrchestrationHelper
 
 			job.ValidateEventsBeforeSaving(_api);
 
-			_slidingWindowScheduler.ScheduleEvents(job.OrchestrationEvents);
+			CreateSlidingWindowScheduler().ScheduleEvents(job.OrchestrationEvents);
 
 			_jobInfoRepository.CreateOrUpdate(job.JobInfo);
 			SaveEventConfigurations(job.OrchestrationEvents, performanceTracker);
+		}
+	}
+
+	/// <summary>
+	/// Saves a job configuration without modifying the specified existing events or their scheduled tasks.
+	/// </summary>
+	/// <remarks>
+	/// Preserved events are re-read for event-order validation. Their configuration, state, and schedule are not saved;
+	/// any edits to those events in <paramref name="job"/> are ignored. Other events are validated and saved normally.
+	/// </remarks>
+	/// <param name="job">The job configuration to save.</param>
+	/// <param name="preservedEventIds">Existing event IDs belonging to the job and present in its configuration.</param>
+	/// <exception cref="ArgumentException">An event to preserve is absent from the job or does not belong to it in storage.</exception>
+	public void SaveOrchestrationJobConfigurationPreservingEvents(OrchestrationJobConfiguration job, IEnumerable<Guid> preservedEventIds)
+	{
+		if (job is null)
+		{
+			throw new ArgumentNullException(nameof(job));
+		}
+
+		if (preservedEventIds is null)
+		{
+			throw new ArgumentNullException(nameof(preservedEventIds));
+		}
+
+		var ids = new HashSet<Guid>(preservedEventIds);
+		var jobEventIds = new HashSet<Guid>(job.OrchestrationEvents.Select(e => e.ID));
+		if (ids.Contains(Guid.Empty) || !ids.IsSubsetOf(jobEventIds))
+		{
+			throw new ArgumentException("Every preserved event must be present in the job configuration.", nameof(preservedEventIds));
+		}
+
+		using (PerformanceCollector collector = new(PerformanceLoggerFactory.Create("ORC-SaveJobConfiguration")))
+		using (PerformanceTracker performanceTracker = new(collector))
+		{
+			var storedEvents = ids.Count == 0
+				? new Dictionary<Guid, OrchestrationEventConfiguration>()
+				: GetEventsAsEventConfigurations(_orchestrationEventRepository.Read(ids).Values);
+			if (storedEvents.Count != ids.Count || storedEvents.Values.Any(e => !e.JobInfoReference.HasValue || e.JobInfoReference.Value.ID != job.JobInfo.ID))
+			{
+				throw new ArgumentException("Every preserved event must already belong to this job in storage.", nameof(preservedEventIds));
+			}
+
+			job.ValidateEventsBeforeSaving(_api, storedEvents);
+			List<OrchestrationEventConfiguration> eventsToSave = job.OrchestrationEvents.Where(e => !ids.Contains(e.ID)).ToList();
+
+			DeleteOrchestrationEvents(job.RemovedIds, performanceTracker);
+			CreateSlidingWindowScheduler().ScheduleEvents(eventsToSave);
+			_jobInfoRepository.CreateOrUpdate(job.JobInfo);
+			SaveEventConfigurations(eventsToSave, performanceTracker);
 		}
 	}
 
@@ -430,7 +482,7 @@ public class OrchestrationHelper
 			DeleteOrchestrationEvents(job.RemovedIds, performanceTracker);
 
 			job.ValidateEventsBeforeSaving(_api);
-			_slidingWindowScheduler.ScheduleEvents(job.OrchestrationEvents);
+			CreateSlidingWindowScheduler().ScheduleEvents(job.OrchestrationEvents);
 
 			_jobInfoRepository.CreateOrUpdate(job.JobInfo);
 			CreateOrUpdateEvents(job.OrchestrationEvents, performanceTracker);
@@ -504,6 +556,74 @@ public class OrchestrationHelper
 	}
 
 	/// <summary>
+	///     Dispatches a scheduled occurrence. An initial task targets event IDs; a phase resume targets its one-shot dispatch ID.
+	///     Only an initial occurrence is failed for starting beyond the scheduler startup grace period.
+	/// </summary>
+	/// <param name="orchestrationIds">The target IDs recorded in the scheduled task.</param>
+	/// <param name="scheduledTime">The scheduled time recorded in that task.</param>
+	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
+	/// <param name="settings">Additional orchestration settings.</param>
+	public void ExecuteScheduledEvents(IEnumerable<Guid> orchestrationIds, DateTimeOffset scheduledTime, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
+	{
+		ExecuteScheduledEvents(orchestrationIds, scheduledTime, DateTimeOffset.UtcNow, mediaOpsPlanHelper, settings);
+	}
+
+	internal void ExecuteScheduledEvents(IEnumerable<Guid> orchestrationIds, DateTimeOffset scheduledTime, DateTimeOffset now, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
+	{
+		if (orchestrationIds is null)
+		{
+			throw new ArgumentNullException(nameof(orchestrationIds));
+		}
+
+		if (mediaOpsPlanHelper is null)
+		{
+			throw new ArgumentNullException(nameof(mediaOpsPlanHelper));
+		}
+
+		if (scheduledTime > now.AddSeconds(5))
+		{
+			throw new InvalidOperationException("The scheduled orchestration task started before its scheduled time.");
+		}
+
+		List<Guid> eventIds = orchestrationIds.Distinct().ToList();
+		if (eventIds.Count == 0)
+		{
+			return;
+		}
+
+		var targets = _orchestrationEventRepository.GetEventsById(eventIds).ToList();
+		foreach (Guid dispatchId in eventIds.Except(targets.Select(e => e.ID)))
+		{
+			var resume = _nodePhasesRepository.GetDispatchedResume(dispatchId);
+			if (resume?.ResumeTime?.ToUnixTimeSeconds() != scheduledTime.ToUnixTimeSeconds())
+			{
+				continue;
+			}
+
+			using var collector = new PerformanceCollector(PerformanceLoggerFactory.Create("ORC-ResumeScheduledPhase"));
+			using var tracker = new PerformanceTracker(collector);
+			new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings).ResumeDispatchedPhase(resume, tracker);
+		}
+
+		List<OrchestrationEvent> events = targets
+			.Where(e => e.EventState == EventState.Confirmed && e.EventTime == scheduledTime)
+			.ToList();
+		if (events.Count == 0)
+		{
+			return;
+		}
+
+		DateTimeOffset cutoff = now - OrchestrationCleanup.MissedInitialEventGrace;
+		if (scheduledTime >= cutoff)
+		{
+			ExecuteEventsNow(GetEventsAsEventConfigurations(events).Values, mediaOpsPlanHelper, settings);
+			return;
+		}
+
+		new OrchestrationCleanup(_orchestrationEventRepository).FailMissedInitialEvents(events, cutoff, mediaOpsPlanHelper);
+	}
+
+	/// <summary>
 	///     Start execution for an event, based on ID.
 	/// </summary>
 	/// <param name="orchestrationIds">The IDs of the events to execute.</param>
@@ -537,6 +657,7 @@ public class OrchestrationHelper
 	/// <param name="orchestrationEvents">The events to execute.</param>
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
 	/// <param name="settings">Additional settings can be passed to override default orchestration settings.</param>
+	/// <exception cref="InvalidOperationException">An event failed after it was read. Other eligible events are still executed.</exception>
 	public void ExecuteEventsNow(IEnumerable<OrchestrationEventConfiguration> orchestrationEvents, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
 	{
 		if (orchestrationEvents is null)
@@ -554,16 +675,19 @@ public class OrchestrationHelper
 		{
 			var eventExecutionHelper = new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings);
 
-			IEnumerable<OrchestrationEventConfiguration> events = orchestrationEvents.ToList();
-			if (!events.Any())
+			List<OrchestrationEventConfiguration> events = orchestrationEvents.ToList();
+			if (events.Count == 0)
 			{
 				return;
 			}
 
+			List<Guid> failedSinceRead = RemoveEventsFailedSinceRead(events);
+
 			// An event is only allowed to execute once, so any task that would run it again is removed.
-			_slidingWindowScheduler.DeleteEvents(events);
+			CreateSlidingWindowScheduler().DeleteEvents(events);
 
 			eventExecutionHelper.ExecuteEventsNow(events, performanceTracker);
+			ThrowIfEventsFailedSinceRead(failedSinceRead);
 		}
 	}
 
@@ -719,6 +843,37 @@ public class OrchestrationHelper
 		{
 			throw new InvalidOperationException($"Event '{notRetryable.Name}' ({notRetryable.ID}) is {notRetryable.EventState} and cannot be retried. Only events that already ran can be retried.");
 		}
+
+	}
+
+	private List<Guid> RemoveEventsFailedSinceRead(List<OrchestrationEventConfiguration> events)
+	{
+		List<OrchestrationEventConfiguration> candidates = events
+			.Where(x => x.EventState == EventState.Draft || x.EventState == EventState.Confirmed)
+			.ToList();
+		if (candidates.Count == 0)
+		{
+			return [];
+		}
+
+		IDictionary<Guid, OrchestrationEvent> stored = _orchestrationEventRepository.Read(candidates.Select(x => x.ID));
+		List<Guid> failed = candidates
+			.Where(x => stored.TryGetValue(x.ID, out OrchestrationEvent current)
+				&& current.EventState == EventState.Failed)
+			.Select(x => x.ID)
+			.Distinct()
+			.ToList();
+
+		events.RemoveAll(x => failed.Contains(x.ID));
+		return failed;
+	}
+
+	private static void ThrowIfEventsFailedSinceRead(List<Guid> failed)
+	{
+		if (failed.Count > 0)
+		{
+			throw new InvalidOperationException($"The following orchestration events failed after they were read and were not executed: {String.Join(", ", failed)}. Retry them explicitly if needed.");
+		}
 	}
 
 	/// <summary>
@@ -728,11 +883,12 @@ public class OrchestrationHelper
 	/// </summary>
 	/// <remarks>
 	///     Because the events are <see cref="EventState.Configuring"/> as soon as this method returns, retrying them again before they ended throws.
-	///     DOM has no conditional update, so two calls for the same event at the very same moment can both pass the check.
-	///     An event stays <see cref="EventState.Configuring"/> when the launched script never runs, for example because the script is missing.
+	///     A cluster-wide lease on the MediaOps Live Lock Manager protects the background retry handoff from overlapping handoffs for the same event.
+	///     The lease expires after 11 minutes, so an operation that exceeds that period can overlap another handoff.
+	///     If the launched script never runs, the missed-events check can fail the abandoned handoff after its grace period.
 	/// </remarks>
 	/// <param name="orchestrationIds">The IDs of the events to run again.</param>
-	/// <exception cref="InvalidOperationException">An event is not <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>.</exception>
+	/// <exception cref="InvalidOperationException">An event is not <see cref="EventState.Completed"/> or <see cref="EventState.Failed"/>, or its retry handoff is already in progress.</exception>
 	public void RetryEventsInBackground(IEnumerable<Guid> orchestrationIds)
 	{
 		if (orchestrationIds is null)
@@ -746,34 +902,87 @@ public class OrchestrationHelper
 			return;
 		}
 
-		// The stored state decides, not the state of an object the caller read earlier.
-		List<OrchestrationEventConfiguration> events = GetEventConfigurationsById(eventIds).ToList();
-		ThrowIfNotRetryable(events.Cast<OrchestrationEvent>().ToList());
-
-		var before = events.ToDictionary(x => x.ID, x => (x.EventState, x.FailureInfo));
-
-		foreach (OrchestrationEventConfiguration orchestrationEvent in events)
-		{
-			orchestrationEvent.InternalSetState(EventState.Configuring);
-			orchestrationEvent.FailureInfo = null;
-		}
-
-		_orchestrationEventRepository.CreateOrUpdate(events);
-
+		var guards = new List<PhaseExecutionGuard>();
 		try
 		{
-			OrchestrationAutomationHelper.RetryEventsInBackground(_api.Connection, events.Select(x => x.ID).ToList());
-		}
-		catch
-		{
-			// Nothing will run them, so they must be retryable again.
-			foreach (OrchestrationEventConfiguration orchestrationEvent in events)
+			foreach (Guid eventId in eventIds.Distinct().OrderBy(x => x))
 			{
-				orchestrationEvent.InternalSetState(before[orchestrationEvent.ID].EventState);
-				orchestrationEvent.FailureInfo = before[orchestrationEvent.ID].FailureInfo;
+				if (!PhaseExecutionGuard.TryAcquireEvent(_api.Connection, TimeSpan.FromMinutes(10), message => _api.Logger?.Warning(message), eventId, out PhaseExecutionGuard guard))
+				{
+					throw new InvalidOperationException($"Event '{eventId}' is already being changed. Retry the operation.");
+				}
+
+				guards.Add(guard);
 			}
 
-			_orchestrationEventRepository.CreateOrUpdate(events);
+			RetryEventsInBackgroundLocked(eventIds);
+		}
+		finally
+		{
+			foreach (PhaseExecutionGuard guard in guards)
+			{
+				guard.Dispose();
+			}
+		}
+	}
+
+	private void RetryEventsInBackgroundLocked(List<Guid> eventIds)
+	{
+		// The stored state decides, not the state of an object the caller read earlier.
+		var events = _orchestrationEventRepository.GetEventsById(eventIds).ToList();
+		ThrowIfNotRetryable(events);
+
+		var claimed = new List<(OrchestrationEvent Saved, EventState PreviousState, string PreviousFailure)>();
+		try
+		{
+			foreach (var ev in events)
+			{
+				var saved = _orchestrationEventRepository.UpdateIf(ev.ID, current =>
+				{
+					if (current.EventState != ev.EventState || current.FailureInfo != ev.FailureInfo || current.EventTime != ev.EventTime)
+					{
+						return false;
+					}
+
+					current.InternalSetState(EventState.Configuring);
+					current.FailureInfo = null;
+					return true;
+				}) ?? throw new InvalidOperationException($"Event '{ev.ID}' changed before the retry handoff.");
+				claimed.Add((saved, ev.EventState, ev.FailureInfo));
+			}
+
+			OrchestrationAutomationHelper.RetryEventsInBackground(_api.Connection, events.Select(x => x.ID).ToList());
+		}
+		catch (Exception handoffError)
+		{
+			var errors = new List<Exception> { handoffError };
+			foreach (var claim in claimed)
+			{
+				try
+				{
+					_orchestrationEventRepository.UpdateIf(claim.Saved.ID, current =>
+					{
+						if (current.EventState != EventState.Configuring || current.LastModified != claim.Saved.LastModified)
+						{
+							return false;
+						}
+
+						current.InternalSetState(claim.PreviousState);
+						current.FailureInfo = claim.PreviousFailure;
+						return true;
+					});
+				}
+				catch (Exception rollbackError)
+				{
+					errors.Add(rollbackError);
+				}
+			}
+
+			if (errors.Count > 1)
+			{
+				throw new AggregateException("Background retry handoff and rollback failed.", errors);
+			}
+
 			throw;
 		}
 	}
@@ -882,7 +1091,7 @@ public class OrchestrationHelper
 		List<OrchestrationEventConfiguration> orchestrationEvents = GetEventConfigurationsById(eventIds).ToList();
 
 		// An event is only allowed to execute once, so any task that would run it again is removed.
-		_slidingWindowScheduler.DeleteEvents(orchestrationEvents);
+		CreateSlidingWindowScheduler().DeleteEvents(orchestrationEvents);
 
 		// An event that its scheduler task or an earlier hand-off already started is not launched a second time, nor is an
 		// event that still references a task: only a due task keeps its events, and it executes them itself.
@@ -941,6 +1150,7 @@ public class OrchestrationHelper
 	/// <param name="mediaOpsPlanHelper">The MediaOps.PLAN helper.</param>
 	/// <param name="settings">Additional settings can be passed to override default orchestration settings.</param>
 	/// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+	/// <exception cref="InvalidOperationException">An event failed after it was read. Other eligible events are still executed.</exception>
 	public async Task ExecuteEventsNowAsync(IEnumerable<OrchestrationEventConfiguration> orchestrationEvents, IMediaOpsPlanHelper mediaOpsPlanHelper, OrchestrationSettings settings = null)
 	{
 		if (orchestrationEvents is null)
@@ -958,16 +1168,19 @@ public class OrchestrationHelper
 		{
 			var eventExecutionHelper = new OrchestrationEventExecutionHelper(_api, mediaOpsPlanHelper, settings);
 
-			IEnumerable<OrchestrationEventConfiguration> events = orchestrationEvents.ToList();
-			if (!events.Any())
+			List<OrchestrationEventConfiguration> events = orchestrationEvents.ToList();
+			if (events.Count == 0)
 			{
 				return;
 			}
 
+			List<Guid> failedSinceRead = RemoveEventsFailedSinceRead(events);
+
 			// An event is only allowed to execute once, so any task that would run it again is removed.
-			_slidingWindowScheduler.DeleteEvents(events);
+			CreateSlidingWindowScheduler().DeleteEvents(events);
 
 			await eventExecutionHelper.ExecuteEventsNowAsync(events, performanceTracker);
+			ThrowIfEventsFailedSinceRead(failedSinceRead);
 		}
 	}
 
@@ -1137,7 +1350,7 @@ public class OrchestrationHelper
 		IEnumerable<OrchestrationEvent> orchestrationEvents = events.ToList();
 		IEnumerable<Guid> configurationsToDelete = orchestrationEvents.Where(e => e.ConfigurationReference.HasValue).Select(e => e.ConfigurationReference.Value.ID);
 
-		_slidingWindowScheduler.DeleteEvents(orchestrationEvents);
+		CreateSlidingWindowScheduler().DeleteEvents(orchestrationEvents);
 
 		_configurationRepository.Delete(_configurationRepository.Read(configurationsToDelete).Values);
 

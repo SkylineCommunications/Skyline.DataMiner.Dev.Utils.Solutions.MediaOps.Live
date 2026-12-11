@@ -5,17 +5,34 @@
 	using System.Collections.Generic;
 	using System.Linq;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
+	using Skyline.DataMiner.Net.Apps.Sections.SectionDefinitions;
+	using Skyline.DataMiner.Net.Sections;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Tools;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Tools;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.Tools;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 	using SLDataGateway.API.Types.Querying;
 	using Comparer = Skyline.DataMiner.Net.Messages.SLDataGateway.Comparer;
 
 	internal class OrchestrationEventRepository : Repository<OrchestrationEvent>
 	{
+		private static readonly FieldDescriptorID[] PlanNotificationFields =
+		{
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts,
+			SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError,
+		};
+
 		private readonly NodePhasesRepository _nodePhasesRepository;
+		private readonly MediaOpsLiveApi _api;
+		private bool _canStorePlanNotifications;
+		private bool _canStoreDeferredResumes;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEventRepository"/> class.
@@ -24,11 +41,35 @@
 		internal OrchestrationEventRepository(MediaOpsLiveApi api) : base(api, api.SlcOrchestrationHelper)
 		{
 			_nodePhasesRepository = new NodePhasesRepository(api);
+			_api = api;
 		}
 
 		protected internal override DomDefinitionId DomDefinition => OrchestrationEvent.DomDefinition;
 
 		internal NodePhasesRepository NodePhases => _nodePhasesRepository;
+
+		internal bool TryOwnExecution(Guid id, TimeSpan timeout, out PhaseExecutionGuard guard, TimeSpan? wait = null)
+			=> PhaseExecutionGuard.TryAcquireEvent(Connection, timeout, message => _api.Logger?.Warning(message), id, "OrchestrationExecution", out guard, wait);
+
+		internal IEnumerable<OrchestrationEvent> GetInterruptedCandidates(DateTimeOffset cutoff)
+		{
+			var filter = DomInstanceExposers.DomDefinitionId.Equal(DomDefinition.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventState).Equal((int)EventState.Configuring))
+				.AND(DomInstanceExposers.LastModified.LessThan(cutoff.UtcDateTime));
+			return ReadDomPaged(filter, 100).SelectMany(page => page);
+		}
+
+		internal IEnumerable<Guid> GetEventsWithDeferredResumes()
+		{
+			if (!CanStoreDeferredResumes())
+			{
+				return Enumerable.Empty<Guid>();
+			}
+
+			var filter = DomInstanceExposers.DomDefinitionId.Equal(DomDefinition.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes).NotEqual(String.Empty));
+			return ReadDom(filter).Where(e => e.DeferredResumes.Count != 0).Select(e => e.ID);
+		}
 
 		internal IEnumerable<OrchestrationEvent> GetOrchestrationEventsInTimeRange(DateTime start, DateTime end)
 		{
@@ -65,6 +106,24 @@
 				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventTime).LessThanOrEqual(localEnd));
 
 			return ReadDom(filter);
+		}
+
+		/// <summary>
+		/// Reads Confirmed events before the cutoff in bounded pages across all jobs.
+		/// These are candidates, not proof of a missed dispatch; their state and occurrence must be checked again.
+		/// </summary>
+		internal IEnumerable<RepositoryPage<OrchestrationEvent>> GetOverdueConfirmedCandidates(DateTimeOffset before, int pageSize)
+		{
+			if (pageSize <= 0)
+			{
+				throw new ArgumentOutOfRangeException(nameof(pageSize));
+			}
+
+			FilterElement<DomInstance> filter = DomInstanceExposers.DomDefinitionId.Equal(SlcOrchestrationIds.Definitions.OrchestrationEvent.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventState).Equal((int)EventState.Confirmed))
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.EventTime).LessThan(before.UtcDateTime));
+
+			return ReadDomPaged(filter, pageSize);
 		}
 
 		/// <summary>
@@ -128,9 +187,144 @@
 			return result;
 		}
 
+		/// <summary>
+		/// Reads the events with a failure notification for MediaOps.PLAN that is not yet delivered.
+		/// </summary>
+		internal IEnumerable<OrchestrationEvent> GetEventsWithPendingPlanNotification()
+		{
+			FilterElement<DomInstance> filter = DomInstanceExposers.DomDefinitionId.Equal(SlcOrchestrationIds.Definitions.OrchestrationEvent.Id)
+				.AND(DomInstanceExposers.FieldValues.DomInstanceField(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated).GreaterThanOrEqual(DateTime.MinValue));
+
+			return ReadDom(filter).Where(x => x.PendingPlanNotification != null);
+		}
+
+		/// <summary>
+		/// Gets a value indicating whether the installed DOM module can store failure notifications for MediaOps.PLAN.
+		/// Saving an unknown field would make the failure itself fail to save, so this is checked before recording one.
+		/// </summary>
+		internal bool CanStorePlanNotifications()
+		{
+			if (_canStorePlanNotifications)
+			{
+				return true;
+			}
+
+			return _canStorePlanNotifications = HasEventFields(PlanNotificationFields);
+		}
+
+		internal bool CanStoreDeferredResumes() => _canStoreDeferredResumes ||
+			(_canStoreDeferredResumes = HasEventFields(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes));
+
+		private bool HasEventFields(params FieldDescriptorID[] fields)
+		{
+			SectionDefinition section = Helper.SectionDefinitions
+				.Read(SectionDefinitionExposers.ID.Equal(SlcOrchestrationIds.Sections.OrchestrationEventInfo.Id))
+				.FirstOrDefault();
+
+			return section != null && fields.All(field => section.GetAllFieldDescriptors().Any(x => x.ID.Equals(field)));
+		}
+
+		public override OrchestrationEvent Create(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			using (AcquireWrite(instance.ID))
+			{
+				var saved = base.Create(instance);
+				instance.AcceptChanges();
+				return saved;
+			}
+		}
+
+		public override OrchestrationEvent Update(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			using (AcquireWrite(instance.ID))
+			{
+				var current = Read(instance.ID) ?? throw new InvalidOperationException($"Event '{instance.ID}' no longer exists.");
+				instance.PrepareForSave(current);
+				return PersistUpdate(instance);
+			}
+		}
+
+		public override IReadOnlyCollection<OrchestrationEvent> CreateOrUpdate(IEnumerable<OrchestrationEvent> instances)
+		{
+			if (instances == null)
+			{
+				throw new ArgumentNullException(nameof(instances));
+			}
+
+			return instances.Select(SaveEvent).ToList();
+		}
+
+		protected internal override void UpdateWithoutValidation(OrchestrationEvent instance)
+		{
+			if (instance == null)
+			{
+				throw new ArgumentNullException(nameof(instance));
+			}
+
+			Update(instance);
+		}
+
+		protected internal override void CreateOrUpdateWithoutValidation(IEnumerable<OrchestrationEvent> instances)
+		{
+			if (instances == null)
+			{
+				throw new ArgumentNullException(nameof(instances));
+			}
+
+			CreateOrUpdate(instances);
+		}
+
 		protected internal override OrchestrationEvent CreateInstance(DomInstance domInstance)
 		{
 			return new OrchestrationEvent(domInstance);
+		}
+
+		internal OrchestrationEvent UpdateIf(Guid id, Func<OrchestrationEvent, bool> change)
+		{
+			using (AcquireWrite(id))
+			{
+				var current = Read(id);
+				return current != null && change(current) ? PersistUpdate(current) : null;
+			}
+		}
+
+		private OrchestrationEvent SaveEvent(OrchestrationEvent instance)
+		{
+			using (AcquireWrite(instance.ID))
+			{
+				instance.PrepareForSave(Read(instance.ID));
+				var saved = base.CreateOrUpdate(new[] { instance }).Single();
+				instance.AcceptChanges();
+				return saved;
+			}
+		}
+
+		private OrchestrationEvent PersistUpdate(OrchestrationEvent instance)
+		{
+			var saved = base.Update(instance);
+			instance.AcceptChanges();
+			return saved;
+		}
+
+		// DOM writes replace the whole event. Read, compare and persist under one short, cluster-wide lease.
+		private PhaseExecutionGuard AcquireWrite(Guid id)
+		{
+			if (!PhaseExecutionGuard.TryAcquireEvent(Connection, TimeSpan.FromMinutes(1), message => _api.Logger?.Warning(message), id, "OrchestrationWrite", out var guard, TimeSpan.FromSeconds(10)))
+			{
+				throw new InvalidOperationException($"Event '{id}' is being saved by another writer. Reload and retry.");
+			}
+
+			return guard;
 		}
 
 		protected override void ValidateBeforeSave(ICollection<OrchestrationEvent> instances)

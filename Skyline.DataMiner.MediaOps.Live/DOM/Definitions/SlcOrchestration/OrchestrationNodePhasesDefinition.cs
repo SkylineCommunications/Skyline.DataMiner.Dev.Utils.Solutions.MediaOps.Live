@@ -106,6 +106,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Definitions.SlcOrchestra
 			sectionDefinition.AddOrReplaceFieldDescriptor(
 				new FieldDescriptor
 				{
+					FieldType = typeof(Guid),
+					ID = SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId,
+					Name = "Resume Dispatch ID",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
 					FieldType = typeof(DateTime),
 					ID = SlcOrchestrationIds.Sections.NodePhasesInfo.WaitStarted,
 					Name = "Wait Started",

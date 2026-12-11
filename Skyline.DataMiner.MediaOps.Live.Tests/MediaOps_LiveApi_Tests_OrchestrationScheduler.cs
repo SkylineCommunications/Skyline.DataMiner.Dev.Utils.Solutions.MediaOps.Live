@@ -5,6 +5,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Plan;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.UnitTesting;
@@ -13,6 +14,202 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests
 	[TestClass]
 	public class MediaOps_LiveApi_Tests_OrchestrationScheduler
 	{
+		[TestMethod]
+		public void SetupSchedulerTasks_CreatesSeparateMinuteCheckAndIsIdempotent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var tasks = simulation.Dms.GetAllDmsSchedulerTasks().ToList();
+			Assert.HasCount(2, tasks);
+			var check = tasks.Single(t => t.TaskName == OrchestrationSlidingWindowScheduler.MissedEventsTaskName);
+			Assert.AreEqual("1", check.RepetitionInterval);
+			var action = check.Actions.Single().ScriptInstance;
+			Assert.AreEqual(Constants.OrchestrationSlidingWindowSchedulerScriptName, action.ScriptName);
+			Assert.AreEqual("missed-events", ((AutomationScriptInstanceInfo)action.ParameterIdToValue[0]).Value);
+			Assert.AreEqual("360", tasks.Single(t => t.TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming).RepetitionInterval);
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_AddsMinuteCheckWhenExistingWindowTaskIsPresent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+			var check = simulation.Dms.GetAllDmsSchedulerTasks().Single(t => t.TaskName == OrchestrationSlidingWindowScheduler.MissedEventsTaskName);
+			var window = simulation.Dms.GetAllDmsSchedulerTasks().Single(t => t.TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming);
+			simulation.Dms.Agents[check.HandlingAgentId].Scheduler.Tasks.Remove(check.Id);
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var tasks = simulation.Dms.GetAllDmsSchedulerTasks().ToList();
+			Assert.HasCount(2, tasks);
+			Assert.AreEqual(window.Id, tasks.Single(t => t.TaskName == window.TaskName).Id);
+			Assert.HasCount(1, tasks.Where(t => t.TaskName == OrchestrationSlidingWindowScheduler.MissedEventsTaskName));
+		}
+
+		[TestMethod]
+		public void ScheduledTask_ContainsOriginalUtcOccurrence()
+		{
+			var scheduledTime = new DateTimeOffset(2026, 12, 1, 15, 30, 0, TimeSpan.FromHours(2));
+			var task = new OrchestrationSchedulerTask(scheduledTime, [Guid.NewGuid()]);
+
+			object[] data = task.GenerateSchedulerTaskData();
+			var action = (string[])((object[])data[1])[0];
+
+			CollectionAssert.Contains(action, $"PARAMETER:3:{scheduledTime.UtcDateTime.Ticks}");
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_UpgradesFutureLegacyTaskWithoutChangingItsEventIds()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var job = simulation.Api.Orchestration.GetOrCreateNewOrchestrationJob(Guid.NewGuid().ToString());
+			job.OrchestrationEvents.Add(new OrchestrationEvent
+			{
+				Name = "Legacy",
+				EventType = EventType.Other,
+				EventState = EventState.Confirmed,
+				EventTime = DateTimeOffset.UtcNow.AddHours(1),
+			});
+			simulation.Api.Orchestration.SaveOrchestrationJob(job);
+			var task = simulation.Dms.GetAllDmsSchedulerTasks().Single();
+			var parameters = task.Actions.Single().ScriptInstance.ParameterIdToValue;
+			parameters.Remove(parameters.Cast<AutomationScriptInstanceInfo>().Single(x => x.Key == 3));
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var upgraded = simulation.Dms.GetAllDmsSchedulerTasks().Single(x => x.Id == task.Id && x.HandlingAgentId == task.HandlingAgentId);
+			CollectionAssert.AreEquivalent(task.GetOrchestrationSchedulingInputList(), upgraded.GetOrchestrationSchedulingInputList());
+			var timestamp = upgraded.Actions.Single().ScriptInstance.ParameterIdToValue.Cast<AutomationScriptInstanceInfo>().Single(x => x.Key == 3);
+			Assert.AreEqual(job.OrchestrationEvents.Single().EventTime.Value.UtcDateTime.Ticks.ToString(), timestamp.Value);
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_DoesNotUpdateDueLegacyTask()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var job = simulation.Api.Orchestration.GetOrCreateNewOrchestrationJob(Guid.NewGuid().ToString());
+			job.OrchestrationEvents.Add(new OrchestrationEvent
+			{
+				Name = "Legacy",
+				EventType = EventType.Other,
+				EventState = EventState.Confirmed,
+				EventTime = DateTimeOffset.UtcNow.AddHours(1),
+			});
+			simulation.Api.Orchestration.SaveOrchestrationJob(job);
+			var task = MakeTaskDue(simulation);
+			var parameters = task.Actions.Single().ScriptInstance.ParameterIdToValue;
+			parameters.Remove(parameters.Cast<AutomationScriptInstanceInfo>().Single(x => x.Key == 3));
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var unchanged = simulation.Dms.GetAllDmsSchedulerTasks().Single(x => x.Id == task.Id && x.HandlingAgentId == task.HandlingAgentId);
+			Assert.IsFalse(unchanged.Actions.Single().ScriptInstance.ParameterIdToValue.Cast<AutomationScriptInstanceInfo>().Any(x => x.Key == 3));
+			CollectionAssert.AreEquivalent(task.GetOrchestrationSchedulingInputList(), unchanged.GetOrchestrationSchedulingInputList());
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void SaveConfigurationPreservingOverdueEvent_DoesNotModifyIt(bool failedAfterRead)
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var job = api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(Guid.NewGuid().ToString());
+			var overdue = new OrchestrationEventConfiguration
+			{
+				EventTime = DateTimeOffset.UtcNow.AddHours(1),
+				EventState = EventState.Confirmed,
+				EventType = EventType.Other,
+				Name = "Keep",
+			};
+			var upcoming = new OrchestrationEventConfiguration
+			{
+				EventTime = DateTimeOffset.UtcNow.AddHours(2),
+				EventState = EventState.Confirmed,
+				EventType = EventType.Other,
+				Name = "Update",
+			};
+			job.OrchestrationEvents.Add(overdue);
+			job.OrchestrationEvents.Add(upcoming);
+			api.Orchestration.SaveOrchestrationJobConfiguration(job);
+
+			var repository = new OrchestrationEventRepository(api);
+			var stored = repository.Read([overdue.ID])[overdue.ID];
+			stored.EventTime = DateTimeOffset.UtcNow.AddMinutes(-10);
+			repository.CreateOrUpdate([stored]);
+			var update = api.Orchestration.GetOrchestrationJobConfiguration(job.JobId);
+			update.OrchestrationEvents.Single(e => e.ID == overdue.ID).Name = "Do not save";
+			update.OrchestrationEvents.Single(e => e.ID == upcoming.ID).Name = "Updated";
+			if (failedAfterRead)
+			{
+				stored.InternalSetState(EventState.Failed);
+				repository.CreateOrUpdate([stored]);
+			}
+
+			api.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(update, [overdue.ID]);
+
+			var result = api.Orchestration.GetOrchestrationJobConfiguration(job.JobId);
+			var preserved = result.OrchestrationEvents.Single(e => e.ID == overdue.ID);
+			Assert.AreEqual("Keep", preserved.Name);
+			Assert.AreEqual(stored.EventTime, preserved.EventTime);
+			Assert.AreEqual(failedAfterRead ? EventState.Failed : EventState.Confirmed, preserved.EventState);
+			Assert.AreEqual(stored.SchedulerReference, preserved.SchedulerReference);
+			Assert.IsNull(preserved.ActualStartTime);
+			Assert.AreEqual("Updated", result.OrchestrationEvents.Single(e => e.ID == upcoming.ID).Name);
+			Assert.AreEqual(0, GetLaunchCount(simulation));
+		}
+
+		[TestMethod]
+		public void SaveConfigurationPreservingEvents_RejectsAnUnsavedEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var job = simulation.Api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(Guid.NewGuid().ToString());
+			var newEvent = new OrchestrationEventConfiguration { Name = "Unsaved", EventType = EventType.Other };
+			job.OrchestrationEvents.Add(newEvent);
+
+			Assert.ThrowsExactly<ArgumentException>(() =>
+				simulation.Api.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(job, [newEvent.ID]));
+		}
+
+		[TestMethod]
+		public void SaveConfigurationPreservingEvents_RejectsAnEventFromAnotherJob()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var originalJob = api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(Guid.NewGuid().ToString());
+			var ev = new OrchestrationEventConfiguration { Name = "Existing", EventType = EventType.Other, EventTime = DateTimeOffset.UtcNow.AddHours(1) };
+			originalJob.OrchestrationEvents.Add(ev);
+			api.Orchestration.SaveOrchestrationJobConfiguration(originalJob);
+			var otherJob = api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(Guid.NewGuid().ToString());
+			otherJob.OrchestrationEvents.Add(ev);
+
+			Assert.ThrowsExactly<ArgumentException>(() => api.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(otherJob, [ev.ID]));
+			Assert.AreEqual(originalJob.JobInfo.ID, api.Orchestration.GetOrchestrationJobConfiguration(originalJob.JobId).OrchestrationEvents.Single().JobInfoReference.Value.ID);
+		}
+
+		[TestMethod]
+		public void SaveConfigurationPreservingEvents_StillRejectsANewOverdueConfirmedEvent()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var api = simulation.Api;
+			var job = api.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(Guid.NewGuid().ToString());
+			var preserved = new OrchestrationEventConfiguration { Name = "Existing", EventType = EventType.Other, EventTime = DateTimeOffset.UtcNow.AddHours(1) };
+			job.OrchestrationEvents.Add(preserved);
+			api.Orchestration.SaveOrchestrationJobConfiguration(job);
+			job.OrchestrationEvents.Add(new OrchestrationEventConfiguration
+			{
+				Name = "New overdue",
+				EventType = EventType.Other,
+				EventState = EventState.Confirmed,
+				EventTime = DateTimeOffset.UtcNow.AddMinutes(-1),
+			});
+
+			Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(job, [preserved.ID]));
+		}
+
 		[TestMethod]
 		public void MediaOps_LiveApi_Tests_OrchestrationScheduler_ConfirmedEventIsScheduled()
 		{

@@ -21,7 +21,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.ConnectivityManagement;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
-	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.API.Repositories.Orchestration;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Enums;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling;
@@ -41,12 +40,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 	internal class OrchestrationEventExecutionHelper
 	{
 		// A resume task can fire slightly before the stored resume time.
-		private static readonly TimeSpan ResumeDueMargin = TimeSpan.FromSeconds(5);
+		internal static readonly TimeSpan ResumeDueMargin = TimeSpan.FromSeconds(5);
 
 		private readonly MediaOpsLiveApi _api;
 		private readonly IMediaOpsPlanHelper _planHelper;
 		private readonly OrchestrationSettings _settings;
 		private readonly NodePhasesRepository _nodePhasesRepository;
+		private readonly OrchestrationEventRepository _events;
 		private readonly ConcurrentHashSet<Guid> _eventsWithSkippedNodes = new();
 
 		internal OrchestrationEventExecutionHelper(MediaOpsLiveApi api, IMediaOpsPlanHelper planHelper, OrchestrationSettings settings)
@@ -55,6 +55,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			_planHelper = planHelper ?? throw new ArgumentNullException(nameof(planHelper));
 			_settings = settings ?? new OrchestrationSettings();
 			_nodePhasesRepository = new NodePhasesRepository(api);
+			_events = new OrchestrationEventRepository(api);
 		}
 
 		internal void ExecuteEventsNow(IEnumerable<OrchestrationEventConfiguration> orchestrationEvents, PerformanceTracker performanceTracker)
@@ -96,8 +97,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			try
 			{
 				// The events of this run are left out: their due resumes were just run, also the late ones.
-				new OrchestrationCleanup(new OrchestrationEventRepository(_api))
+				var error = new OrchestrationCleanup(_events)
 					.FailMissedResumes(DateTimeOffset.UtcNow, _planHelper, new HashSet<Guid>(handledEvents.Select(x => x.ID)));
+				if (error != null)
+				{
+					_api.Logger?.Error(error.Message, error);
+				}
 			}
 			catch (Exception)
 			{
@@ -130,14 +135,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 		{
 			using (performanceTracker = new PerformanceTracker(performanceTracker, nameof(OrchestrationEventExecutionHelper), nameof(ExecuteEventsAsync)))
 			using (var taskScheduler = new MediaOpsTaskScheduler())
-			using (var writeBuffer = new WriteBuffer<OrchestrationEvent>(new OrchestrationEventRepository(_api)))
 			{
 				var jobTasks = new List<Task>();
 
 				foreach (var groupedByJob in eventConfigurations.GroupBy(x => x.JobInfoReference))
 				{
 					var jobTask = Task.Factory.StartNew(
-						() => ExecuteJobEventsAsync(groupedByJob, taskScheduler, writeBuffer, performanceTracker, retry),
+						() => ExecuteJobEventsAsync(groupedByJob, taskScheduler, performanceTracker, retry),
 						CancellationToken.None,
 						TaskCreationOptions.None,
 						taskScheduler).Unwrap();
@@ -149,7 +153,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private async Task ExecuteJobEventsAsync(IEnumerable<OrchestrationEventConfiguration> eventConfigurations, MediaOpsTaskScheduler taskScheduler, WriteBuffer<OrchestrationEvent> writeBuffer, PerformanceTracker performanceTracker, bool retry)
+		private async Task ExecuteJobEventsAsync(IEnumerable<OrchestrationEventConfiguration> eventConfigurations, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker, bool retry)
 		{
 			using (performanceTracker = new PerformanceTracker(performanceTracker, nameof(OrchestrationEventExecutionHelper), nameof(ExecuteJobEventsAsync)))
 			{
@@ -165,7 +169,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					foreach (var jobEvent in jobEvents)
 					{
 						var jobEventTask = Task.Factory.StartNew(
-							() => ExecuteJobEventAsync(jobEvent, taskScheduler, writeBuffer, performanceTracker, retry),
+							() => ExecuteJobEventAsync(jobEvent, taskScheduler, performanceTracker, retry),
 							CancellationToken.None,
 							TaskCreationOptions.None,
 							taskScheduler).Unwrap();
@@ -178,12 +182,32 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private async Task ExecuteJobEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, WriteBuffer<OrchestrationEvent> writeBuffer, PerformanceTracker performanceTracker, bool retry)
+		// A script may orchestrate multiple nodes; the connection timeout is not an upper bound on the whole run.
+		private TimeSpan ExecutionTimeout => _settings.Timeout > TimeSpan.FromHours(1) ? _settings.Timeout : TimeSpan.FromHours(1);
+
+		private PhaseExecutionGuard OwnExecution(OrchestrationEvent orchestrationEvent)
 		{
+			if (!_events.TryOwnExecution(orchestrationEvent.ID, ExecutionTimeout, out var guard, TimeSpan.FromMinutes(1)))
+			{
+				throw new InvalidOperationException($"Event '{orchestrationEvent.ID}' is already being executed or checked.");
+			}
+
+			return guard;
+		}
+
+		private async Task ExecuteJobEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker, bool retry)
+		{
+			using (OwnExecution(orchestrationEvent))
 			using (performanceTracker = new PerformanceTracker(performanceTracker, nameof(OrchestrationEventExecutionHelper), nameof(ExecuteJobEventAsync)))
 			{
+				var current = _events.Read(orchestrationEvent.ID);
+				if (current != null && (current.EventState != orchestrationEvent.EventState || current.EventTime != orchestrationEvent.EventTime))
+				{
+					throw new InvalidOperationException($"Event '{orchestrationEvent.ID}' changed before execution and was not started.");
+				}
+
 				var loaded = new LoadedEventState(orchestrationEvent);
-				SetConfiguringState(orchestrationEvent, writeBuffer, retry);
+				SetConfiguringState(orchestrationEvent, retry);
 
 				try
 				{
@@ -211,7 +235,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				}
 				finally
 				{
-					SaveOrchestrationResult(orchestrationEvent, loaded, writeBuffer, performanceTracker);
+					SaveOrchestrationResult(orchestrationEvent, loaded, performanceTracker);
 				}
 			}
 		}
@@ -270,7 +294,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private void SetConfiguringState(OrchestrationEventConfiguration orchestrationEvent, WriteBuffer<OrchestrationEvent> writeBuffer, bool retry)
+		private void SetConfiguringState(OrchestrationEventConfiguration orchestrationEvent, bool retry)
 		{
 			orchestrationEvent.InternalSetState(EventState.Configuring);
 
@@ -289,10 +313,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			// A due task keeps its reference until the event runs; once it runs, a new confirmation must schedule it again.
 			orchestrationEvent.SchedulerReference = null;
 
-			writeBuffer.Enqueue(orchestrationEvent);
+			if (orchestrationEvent.WasPersisted || retry)
+			{
+				_events.Update(orchestrationEvent);
+			}
+			else
+			{
+				_events.Create(orchestrationEvent);
+			}
 		}
 
-		private void SaveOrchestrationResult(OrchestrationEventConfiguration orchestrationEventConfiguration, LoadedEventState loaded, WriteBuffer<OrchestrationEvent> writeBuffer, PerformanceTracker performanceTracker)
+		private void SaveOrchestrationResult(OrchestrationEventConfiguration orchestrationEventConfiguration, LoadedEventState loaded, PerformanceTracker performanceTracker)
 		{
 			using (performanceTracker = new PerformanceTracker(performanceTracker))
 			{
@@ -309,12 +340,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					// The event stays Configuring while a node waits for a resume; the last resume completes it.
 					if (HasPendingResumes(orchestrationEventConfiguration))
 					{
-						writeBuffer.Enqueue(orchestrationEventConfiguration);
+						_events.Update(orchestrationEventConfiguration);
 						return;
 					}
 				}
 
-				CompleteEvent(orchestrationEventConfiguration, writeBuffer);
+				CompleteEvent(orchestrationEventConfiguration);
 			}
 		}
 
@@ -322,7 +353,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 		// A failure another execution saved after this one loaded the event must therefore not be overwritten.
 		private void KeepConcurrentFailure(OrchestrationEventConfiguration orchestrationEvent, LoadedEventState loaded)
 		{
-			OrchestrationEvent stored = new OrchestrationEventRepository(_api).Read(orchestrationEvent.ID);
+			OrchestrationEvent stored = _events.Read(orchestrationEvent.ID);
 
 			if (stored == null
 				|| stored.EventState != EventState.Failed
@@ -343,7 +374,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private void CompleteEvent(OrchestrationEventConfiguration orchestrationEventConfiguration, WriteBuffer<OrchestrationEvent> writeBuffer)
+		private void CompleteEvent(OrchestrationEventConfiguration orchestrationEventConfiguration)
 		{
 			if (orchestrationEventConfiguration.ActualStartTime != null)
 			{
@@ -355,9 +386,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				orchestrationEventConfiguration.InternalSetState(EventState.Completed);
 			}
 
-			orchestrationEventConfiguration.SendPlanJobStateUpdate(_planHelper);
+			_events.Update(orchestrationEventConfiguration);
 
-			writeBuffer.Enqueue(orchestrationEventConfiguration);
+			orchestrationEventConfiguration.SendPlanJobStateUpdate(_planHelper);
 		}
 
 		private bool HasPendingResumes(OrchestrationEventConfiguration orchestrationEventConfiguration)
@@ -374,18 +405,83 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 		{
 			using (performanceTracker = new PerformanceTracker(performanceTracker, nameof(OrchestrationEventExecutionHelper), nameof(ResumeEventsAsync)))
 			using (var taskScheduler = new MediaOpsTaskScheduler())
-			using (var writeBuffer = new WriteBuffer<OrchestrationEvent>(new OrchestrationEventRepository(_api)))
 			{
 				foreach (OrchestrationEventConfiguration orchestrationEvent in eventConfigurations)
 				{
-					await ResumeEventAsync(orchestrationEvent, taskScheduler, writeBuffer, performanceTracker);
+					var due = GetDueResumes(orchestrationEvent.ID);
+					if (due.Count == 0)
+					{
+						continue;
+					}
+
+					using (OwnExecution(orchestrationEvent))
+					{
+						// Manual and legacy event-only calls cannot attest to delivery of any particular one-shot.
+						var current = _events.Read(orchestrationEvent.ID);
+						if (current != null && current.EventState != EventState.Draft && current.EventState != EventState.Confirmed)
+						{
+							await ResumeEventAsync(orchestrationEvent, taskScheduler, performanceTracker);
+						}
+					}
 				}
 			}
 		}
 
-		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, WriteBuffer<OrchestrationEvent> writeBuffer, PerformanceTracker performanceTracker)
+		internal void ResumeDispatchedPhase(OrchestrationNodePhases dispatched, PerformanceTracker tracker)
 		{
-			List<OrchestrationNodePhases> dueResumes = GetDueResumes(orchestrationEvent.ID);
+			Guid eventId = dispatched.EventReference.ID;
+			OrchestrationEventConfiguration orchestrationEvent;
+			using (var guard = OwnOrDeferResume(eventId, dispatched))
+			{
+				if (guard == null)
+				{
+					return;
+				}
+
+				orchestrationEvent = _api.Orchestration.GetEventConfigurationsById(new[] { eventId }).SingleOrDefault();
+				if (orchestrationEvent == null)
+				{
+					return;
+				}
+
+				using var scheduler = new MediaOpsTaskScheduler();
+				ResumeEventAsync(orchestrationEvent, scheduler, tracker, dispatched.ResumeDispatchId).GetAwaiter().GetResult();
+			}
+
+			FailMissedResumesOfOtherEvents(new[] { orchestrationEvent });
+		}
+
+		private PhaseExecutionGuard OwnOrDeferResume(Guid eventId, OrchestrationNodePhases dispatched)
+		{
+			PhaseExecutionGuard guard = null;
+			_events.UpdateIf(eventId, current =>
+			{
+				if (current.EventState == EventState.Draft || current.EventState == EventState.Confirmed ||
+					_events.TryOwnExecution(eventId, ExecutionTimeout, out guard))
+				{
+					return false;
+				}
+
+				if (!_events.CanStoreDeferredResumes())
+				{
+					throw new InvalidOperationException("Run MediaOps Live setup before deferring a busy event's resume: the Deferred Resumes field is missing.");
+				}
+
+				var pending = current.DeferredResumes;
+				if (!pending.Add(dispatched.ResumeOccurrence))
+				{
+					return false;
+				}
+
+				current.DeferredResumes = pending;
+				return true;
+			});
+			return guard;
+		}
+
+		private async Task ResumeEventAsync(OrchestrationEventConfiguration orchestrationEvent, MediaOpsTaskScheduler taskScheduler, PerformanceTracker performanceTracker, Guid? dispatchId = null)
+		{
+			List<OrchestrationNodePhases> dueResumes = GetDueResumes(orchestrationEvent.ID, dispatchId);
 
 			if (!dueResumes.Any())
 			{
@@ -403,7 +499,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 					ExecuteGlobalOrchestrationScriptEvent(orchestrationEvent, performanceTracker, resume: true);
 
 					// The global script can orchestrate nodes that were due as well. Those took over their resume and must not run a second time.
-					dueResumes = GetDueResumes(orchestrationEvent.ID);
+					dueResumes = GetDueResumes(orchestrationEvent.ID, dispatchId);
 				}
 				else if (globalResume != null)
 				{
@@ -443,11 +539,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 				// Only an event that is still being orchestrated changes state; the failure info is kept.
 				KeepConcurrentFailure(orchestrationEvent, loaded);
 				orchestrationEvent.InternalSetState(stateBefore);
-				writeBuffer.Enqueue(orchestrationEvent);
+				_events.Update(orchestrationEvent);
 				return;
 			}
 
-			SaveOrchestrationResult(orchestrationEvent, loaded, writeBuffer, performanceTracker);
+			SaveOrchestrationResult(orchestrationEvent, loaded, performanceTracker);
 		}
 
 		private void CancelResume(OrchestrationNodePhases nodePhases)
@@ -459,12 +555,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration
 			}
 		}
 
-		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId)
+		private List<OrchestrationNodePhases> GetDueResumes(Guid eventId, Guid? dispatchId = null)
 		{
 			DateTimeOffset dueBefore = DateTimeOffset.UtcNow + ResumeDueMargin;
 
 			return _nodePhasesRepository.GetPendingResumes(eventId)
-				.Where(x => x.ResumeTime == null || x.ResumeTime <= dueBefore)
+				.Where(x => dispatchId.HasValue ? x.ResumeDispatchId == dispatchId : x.ResumeTime == null || x.ResumeTime <= dueBefore)
 				.ToList();
 		}
 

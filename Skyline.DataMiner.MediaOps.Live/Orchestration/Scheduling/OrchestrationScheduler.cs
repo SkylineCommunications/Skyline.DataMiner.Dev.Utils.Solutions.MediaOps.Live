@@ -187,6 +187,19 @@
 			return deletedTaskIds;
 		}
 
+		internal void UpgradeUpcomingTasks()
+		{
+			foreach (OrchestrationSchedulerTask task in LoadInternalTaskList().Where(t => !t.HasScheduledTimeParameter))
+			{
+				if (IsDue(task))
+				{
+					continue;
+				}
+
+				_dms.GetAgent(task.ScheduledTaskId.DmaId).Scheduler.UpdateTask(task.GenerateSchedulerTaskData());
+			}
+		}
+
 		private void CreateOrUpdateEventTasks(IEnumerable<OrchestrationEvent> orchestrationEvents)
 		{
 			IEnumerable<IGrouping<DateTimeOffset?, OrchestrationEvent>> groupedByTimeEvents = orchestrationEvents.GroupBy(e => e.EventTime).OrderBy(g => g.Key);

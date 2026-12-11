@@ -13,6 +13,9 @@
 
 	internal class OrchestrationSlidingWindowScheduler
 	{
+		internal const string MissedEventsTaskName = "MediaOps Live - Check missed orchestration events";
+		internal const string MissedEventsMode = "missed-events";
+
 		private readonly OrchestrationScheduler _scheduler;
 		private readonly OrchestrationEventRepository _repository;
 		private readonly OrchestrationCleanup _orchestrationCleanup;
@@ -39,21 +42,34 @@
 
 		public void SyncSchedulerWithWindow(IMediaOpsPlanHelper planHelper = null)
 		{
-			RemoveEventsBeforeWindow(planHelper);
+			var rearmError = RemoveEventsBeforeWindow(planHelper);
 			CreateOrUpdateAllEventsInWindow();
+			if (rearmError != null)
+			{
+				throw rearmError;
+			}
 		}
 
-		private void RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
+		private AggregateException RemoveEventsBeforeWindow(IMediaOpsPlanHelper planHelper)
 		{
+			AggregateException rearmError = null;
+			if (planHelper != null)
+			{
+				_orchestrationCleanup.FailMissedInitialEvents(WindowBaseTime, planHelper, deferDelivery: true);
+			}
+
 			_orchestrationCleanup.CleanupSchedulerTasksBeforeTime(WindowStartTime);
 
 			// A missed resume is not kept until it falls before the window: its event would stay in Configuring all that time.
 			if (planHelper != null)
 			{
-				_orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper);
+				rearmError = _orchestrationCleanup.FailMissedResumes(WindowBaseTime, planHelper, deferDelivery: true);
+				_orchestrationCleanup.FailInterruptedExecutions(WindowBaseTime);
+				new PlanFailureNotifier(_repository, planHelper).DeliverDue(WindowBaseTime);
 			}
 
 			_orchestrationCleanup.CleanupResumeTasksBeforeTime(WindowStartTime);
+			return rearmError;
 		}
 
 		private void CreateOrUpdateAllEventsInWindow()
@@ -80,7 +96,7 @@
 			_scheduler.DeleteEventTasks(events);
 		}
 
-		private bool SchedulerTaskExists()
+		private HashSet<string> GetSchedulerTaskNames()
 		{
 			GetInfoMessage getSchedulerTaskInfoMessage = new GetInfoMessage(InfoType.SchedulerTasks);
 
@@ -105,12 +121,14 @@
 				throw new InvalidOperationException("Scheduler task could not be retrieved.");
 			}
 
-			return getSchedulerTasksResponse.Tasks.ToArray().Any(task => ((SchedulerTask)task).TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming);
+			return new HashSet<string>(getSchedulerTasksResponse.Tasks.Cast<SchedulerTask>().Select(task => task.TaskName));
 		}
 
 		public void SetupSchedulerTasks()
 		{
-			if (SchedulerTaskExists())
+			_scheduler.UpgradeUpcomingTasks();
+			HashSet<string> names = GetSchedulerTaskNames();
+			if (names.Contains(Constants.OrchestrationSlidingWindowSchedulerTaskNaming) && names.Contains(MissedEventsTaskName))
 			{
 				return;
 			}
@@ -119,46 +137,60 @@
 
 			IDma dma = dms.GetAgents().First();
 
-			dma.Scheduler.CreateTask(GenerateSchedulerTaskData());
+			if (!names.Contains(Constants.OrchestrationSlidingWindowSchedulerTaskNaming))
+			{
+				dma.Scheduler.CreateTask(GenerateSchedulerTaskData(Constants.OrchestrationSlidingWindowSchedulerTaskNaming, Constants.SlidingWindowSchedulerExecutionFrequencyInMinutes, null));
+			}
+
+			if (!names.Contains(MissedEventsTaskName))
+			{
+				dma.Scheduler.CreateTask(GenerateSchedulerTaskData(MissedEventsTaskName, 1, MissedEventsMode));
+			}
 		}
 
-		private static object[] GenerateSchedulerTaskData()
+		internal static object[] GenerateSchedulerTaskData(string name, int frequencyMinutes, string mode)
 		{
 			return
 			[
-				new object[] { GenerateGeneralInfoTaskData() },
-				new object[] { GenerateActionsTaskData() },
+				new object[] { GenerateGeneralInfoTaskData(name, frequencyMinutes) },
+				new object[] { GenerateActionsTaskData(mode) },
 				new object[] { },
 			];
 		}
 
-		private static string[] GenerateGeneralInfoTaskData()
+		private static string[] GenerateGeneralInfoTaskData(string name, int frequencyMinutes)
 		{
 			return
 			[
-				Constants.OrchestrationSlidingWindowSchedulerTaskNaming,
+				name,
 				string.Empty,
 				string.Empty,
 				"00:00:00",
 				"daily",
-				$"{Constants.SlidingWindowSchedulerExecutionFrequencyInMinutes}",
+				$"{frequencyMinutes}",
 				string.Empty,
-				Constants.OrchestrationSlidingWindowSchedulerTaskNaming,
+				name,
 				"TRUE",
 				string.Empty,
 				string.Empty,
 			];
 		}
 
-		private static string[] GenerateActionsTaskData()
+		private static string[] GenerateActionsTaskData(string mode)
 		{
-			return
-			[
+			var action = new List<string>
+			{
 				"automation",
 				Constants.OrchestrationSlidingWindowSchedulerScriptName,
-				"CHECKSETS:FALSE",
-				"DEFER:TRUE",
-			];
+			};
+			if (mode != null)
+			{
+				action.Add($"PARAMETER:2:{mode}");
+			}
+
+			action.Add("CHECKSETS:FALSE");
+			action.Add("DEFER:TRUE");
+			return action.ToArray();
 		}
 
 		private TimeSpan TimeSpanPast { get; }

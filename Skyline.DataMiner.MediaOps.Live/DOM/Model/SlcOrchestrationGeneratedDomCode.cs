@@ -99,6 +99,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				public static FieldDescriptorID SchedulerReference { get; } = new FieldDescriptorID(new Guid("3a637566-62a1-4448-b1cc-66c1d8f29946"));
 				public static FieldDescriptorID ActualStartTime { get; } = new FieldDescriptorID(new Guid("b344ff54-e25e-4bac-9d4f-9c8f241e9572"));
 				public static FieldDescriptorID OrchestrationDuration { get; } = new FieldDescriptorID(new Guid("c584c1f5-a603-4d80-a449-e35f3dd2da95"));
+				public static FieldDescriptorID PlanNotificationOccurrence { get; } = new FieldDescriptorID(new Guid("8c1d4f0e-2b6a-4c55-9e1f-6a3d2b7c9e01"));
+				public static FieldDescriptorID PlanNotificationCreated { get; } = new FieldDescriptorID(new Guid("4f6e2a9b-7d13-4b8e-a5c2-1e9f8d7c6b02"));
+				public static FieldDescriptorID PlanNotificationDue { get; } = new FieldDescriptorID(new Guid("b7a3c5e1-9f24-4d6a-8e3b-2c1d0f9e8a03"));
+				public static FieldDescriptorID PlanNotificationAttempts { get; } = new FieldDescriptorID(new Guid("e2d4f6a8-1b3c-4e5d-9f7a-3b5c7d9e1f04"));
+				public static FieldDescriptorID PlanNotificationLastError { get; } = new FieldDescriptorID(new Guid("5a7c9e1b-3d5f-4a6b-8c0d-4e6f8a0b2c05"));
+				public static FieldDescriptorID DeferredResumes { get; } = new FieldDescriptorID(new Guid("b36a0a15-e02c-44b7-a81d-cde431fb73a6"));
 			}
 
 			public static class JobInfo
@@ -121,6 +127,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				public static FieldDescriptorID NodeID { get; } = new FieldDescriptorID(new Guid("d2bda778-9710-4fcf-8d70-92dbfa26abb8"));
 				public static FieldDescriptorID PhaseLayoutFingerprint { get; } = new FieldDescriptorID(new Guid("de85109f-cb23-47b1-a45d-f6a6996a1d66"));
 				public static FieldDescriptorID ResumeSchedulerReference { get; } = new FieldDescriptorID(new Guid("7163ae60-78eb-401b-ad23-8cf18c06023a"));
+				public static FieldDescriptorID ResumeDispatchId { get; } = new FieldDescriptorID(new Guid("56bf63b7-dc68-4cbc-8fb1-ccae546875bf"));
 				public static FieldDescriptorID WaitStarted { get; } = new FieldDescriptorID(new Guid("6f3dd50a-33ed-4bae-8cb9-802b0c02687f"));
 				public static FieldDescriptorID ResumePhaseIndex { get; } = new FieldDescriptorID(new Guid("db5cee08-50ec-487e-811e-f1b93c332c4a"));
 				public static FieldDescriptorID ResumeTime { get; } = new FieldDescriptorID(new Guid("7c05f0e6-e7ad-488b-8703-844c7580d170"));
@@ -1998,6 +2005,237 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 			}
 		}
 
+		public String DeferredResumes
+		{
+			get => section.GetValue<String>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes)?.Value;
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes, value);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets or sets the PlanNotificationOccurrence field of the DOM Instance.
+		/// </summary>
+		/// <remarks>
+		/// When retrieving the value:
+		/// <list type="bullet">
+		/// <item>If the field has been set, it will return the value.</item>
+		/// <item>If the field is not set it will return <see langword="null"/>.</item>
+		/// </list>
+		/// When setting the value:
+		/// <list type="bullet">
+		/// <item>- If <see langword="null"/> is assigned, the field will be removed from the section.</item>
+		/// <item>- If a valid value is assigned, the field value will be added or updated in the section.</item>
+		/// </list>
+		/// </remarks>
+		public String PlanNotificationOccurrence
+		{
+			get
+			{
+				var wrapper = section.GetValue<String>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence);
+				if (wrapper != null)
+				{
+					return wrapper.Value;
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence, (String)value);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets or sets the PlanNotificationCreated field of the DOM Instance.
+		/// </summary>
+		/// <remarks>
+		/// When retrieving the value:
+		/// <list type="bullet">
+		/// <item>If the field has been set, it will return the value.</item>
+		/// <item>If the field is not set it will return <see langword="null"/>.</item>
+		/// </list>
+		/// When setting the value:
+		/// <list type="bullet">
+		/// <item>- If <see langword="null"/> is assigned, the field will be removed from the section.</item>
+		/// <item>- If a valid value is assigned, the field value will be added or updated in the section.</item>
+		/// </list>
+		/// </remarks>
+		public DateTime? PlanNotificationCreated
+		{
+			get
+			{
+				var wrapper = section.GetValue<DateTime>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated);
+				if (wrapper != null)
+				{
+					return (DateTime?)wrapper.Value;
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated, (DateTime)value);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets or sets the PlanNotificationDue field of the DOM Instance.
+		/// </summary>
+		/// <remarks>
+		/// When retrieving the value:
+		/// <list type="bullet">
+		/// <item>If the field has been set, it will return the value.</item>
+		/// <item>If the field is not set it will return <see langword="null"/>.</item>
+		/// </list>
+		/// When setting the value:
+		/// <list type="bullet">
+		/// <item>- If <see langword="null"/> is assigned, the field will be removed from the section.</item>
+		/// <item>- If a valid value is assigned, the field value will be added or updated in the section.</item>
+		/// </list>
+		/// </remarks>
+		public DateTime? PlanNotificationDue
+		{
+			get
+			{
+				var wrapper = section.GetValue<DateTime>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue);
+				if (wrapper != null)
+				{
+					return (DateTime?)wrapper.Value;
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue, (DateTime)value);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets or sets the PlanNotificationAttempts field of the DOM Instance.
+		/// </summary>
+		/// <remarks>
+		/// When retrieving the value:
+		/// <list type="bullet">
+		/// <item>If the field has been set, it will return the value.</item>
+		/// <item>If the field is not set it will return <see langword="null"/>.</item>
+		/// </list>
+		/// When setting the value:
+		/// <list type="bullet">
+		/// <item>- If <see langword="null"/> is assigned, the field will be removed from the section.</item>
+		/// <item>- If a valid value is assigned, the field value will be added or updated in the section.</item>
+		/// </list>
+		/// </remarks>
+		public Int64? PlanNotificationAttempts
+		{
+			get
+			{
+				var wrapper = section.GetValue<Int64>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts);
+				if (wrapper != null)
+				{
+					return (Int64?)wrapper.Value;
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts, (Int64)value);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets or sets the PlanNotificationLastError field of the DOM Instance.
+		/// </summary>
+		/// <remarks>
+		/// When retrieving the value:
+		/// <list type="bullet">
+		/// <item>If the field has been set, it will return the value.</item>
+		/// <item>If the field is not set it will return <see langword="null"/>.</item>
+		/// </list>
+		/// When setting the value:
+		/// <list type="bullet">
+		/// <item>- If <see langword="null"/> is assigned, the field will be removed from the section.</item>
+		/// <item>- If a valid value is assigned, the field value will be added or updated in the section.</item>
+		/// </list>
+		/// </remarks>
+		public String PlanNotificationLastError
+		{
+			get
+			{
+				var wrapper = section.GetValue<String>(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError);
+				if (wrapper != null)
+				{
+					return wrapper.Value;
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			set
+			{
+				if (value == null)
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError);
+				}
+				else
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError, (String)value);
+				}
+			}
+		}
+
 		/// <summary>
 		/// Creates a deep copy of the current <see cref="OrchestrationEventInfoSection"/>.
 		/// </summary>
@@ -2413,6 +2651,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.DOM.Model.SlcOrchestration
 				else
 				{
 					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.NodePhasesInfo.PhaseLayoutFingerprint, (String)value);
+				}
+			}
+		}
+
+		public Guid? ResumeDispatchId
+		{
+			get => section.GetValue<Guid>(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId)?.Value;
+			set
+			{
+				if (value.HasValue)
+				{
+					section.AddOrUpdateValue(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId, value.Value);
+				}
+				else
+				{
+					section.RemoveFieldValueById(SlcOrchestrationIds.Sections.NodePhasesInfo.ResumeDispatchId);
 				}
 			}
 		}

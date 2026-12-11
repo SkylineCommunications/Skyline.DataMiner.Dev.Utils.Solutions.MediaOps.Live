@@ -21,6 +21,9 @@
 	{
 		private readonly OrchestrationEventInstance _domInstance;
 		private readonly object _lock = new object();
+		private (EventState State, DateTimeOffset? Time, string Failure) _storedLifecycle;
+		private string _storedOccurrence;
+		private int? _storedAttempts;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="OrchestrationEvent"/> class.
@@ -33,13 +36,24 @@
 		internal OrchestrationEvent(OrchestrationEventInstance domInstance) : base(domInstance)
 		{
 			_domInstance = domInstance ?? throw new ArgumentNullException(nameof(domInstance));
+			CaptureSnapshot();
 		}
 
 		internal OrchestrationEvent(DomInstance eventInstance) : this(domInstance: new OrchestrationEventInstance(eventInstance))
 		{
+			WasPersisted = true;
 		}
 
+		internal bool WasPersisted { get; private set; }
+
 		internal static DomDefinitionId DomDefinition => SlcOrchestrationIds.Definitions.OrchestrationEvent;
+
+		internal HashSet<string> DeferredResumes
+		{
+			get => new HashSet<string>((_domInstance.OrchestrationEventInfo.DeferredResumes ?? String.Empty)
+				.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries));
+			set => _domInstance.OrchestrationEventInfo.DeferredResumes = value.Count == 0 ? null : String.Join(";", value);
+		}
 
 		/// <summary>
 		/// Gets or sets the name of the event.
@@ -283,7 +297,7 @@
 
 		internal OrchestrationEventConfiguration ToOrchestrationEventConfiguration(DomInstance configurationDomInstance)
 		{
-			return new OrchestrationEventConfiguration(_domInstance, new ConfigurationInstance(configurationDomInstance));
+			return new OrchestrationEventConfiguration(_domInstance, new ConfigurationInstance(configurationDomInstance)) { WasPersisted = WasPersisted };
 		}
 
 		internal void InternalSetState(EventState state)
@@ -312,6 +326,107 @@
 			}
 		}
 
+		/// <summary>
+		/// Gets the failure notification that still has to be delivered to MediaOps.PLAN, or <see langword="null"/> when none is pending.
+		/// </summary>
+		internal PendingPlanNotification PendingPlanNotification
+		{
+			get
+			{
+				OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+				if (String.IsNullOrEmpty(info.PlanNotificationOccurrence))
+				{
+					return null;
+				}
+
+				return new PendingPlanNotification(
+					ID,
+					info.PlanNotificationOccurrence,
+					ToUtc(info.PlanNotificationCreated),
+					ToUtc(info.PlanNotificationDue),
+					(int)(info.PlanNotificationAttempts ?? 0),
+					info.PlanNotificationLastError);
+			}
+		}
+
+		/// <summary>
+		/// Gets a value indicating whether the pending notification was changed through this object since it was loaded or last saved.
+		/// Saving an object that didn't change it keeps the stored notification, so a stale copy can't drop or resurrect one.
+		/// </summary>
+		private bool HasPlanNotificationChanges { get; set; }
+
+		private (EventState State, DateTimeOffset? Time, string Failure) Lifecycle => (EventState, EventTime, FailureInfo);
+
+		internal void MarkPlanNotificationPending(DateTimeOffset now)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationOccurrence = Guid.NewGuid().ToString();
+			info.PlanNotificationCreated = now.UtcDateTime;
+			info.PlanNotificationDue = now.UtcDateTime;
+			info.PlanNotificationAttempts = 0;
+			info.PlanNotificationLastError = null;
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void RecordPlanNotificationAttempt(DateTimeOffset nextAttempt, string error)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationAttempts = (info.PlanNotificationAttempts ?? 0) + 1;
+			info.PlanNotificationDue = nextAttempt.UtcDateTime;
+			info.PlanNotificationLastError = error;
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void ClearPlanNotification()
+		{
+			CopyPlanNotification(null);
+			HasPlanNotificationChanges = true;
+		}
+
+		internal void PrepareForSave(OrchestrationEvent stored)
+		{
+			if (stored == null)
+			{
+				return;
+			}
+
+			if (stored.Lifecycle != _storedLifecycle && stored.Lifecycle != Lifecycle)
+			{
+				throw new InvalidOperationException($"Event '{ID}' changed after it was read. Reload it before saving.");
+			}
+
+			// Only UpdateIf, under the event write lease, registers or consumes a deferred dispatch.
+			_domInstance.OrchestrationEventInfo.DeferredResumes = stored._domInstance.OrchestrationEventInfo.DeferredResumes;
+
+			if (HasPlanNotificationChanges)
+			{
+				var pending = stored.PendingPlanNotification;
+				if (pending?.Occurrence != _storedOccurrence || pending?.Attempts != _storedAttempts)
+				{
+					throw new InvalidOperationException($"The pending PLAN notification for event '{ID}' changed after it was read.");
+				}
+
+				return;
+			}
+
+			CopyPlanNotification(stored?._domInstance.OrchestrationEventInfo);
+		}
+
+		internal void AcceptChanges()
+		{
+			WasPersisted = true;
+			CaptureSnapshot();
+		}
+
+		private void CaptureSnapshot()
+		{
+			_storedLifecycle = Lifecycle;
+			var pending = PendingPlanNotification;
+			_storedOccurrence = pending?.Occurrence;
+			_storedAttempts = pending?.Attempts;
+			HasPlanNotificationChanges = false;
+		}
+
 		internal void SendPlanJobStateUpdate(IMediaOpsPlanHelper planHelper)
 		{
 			if (planHelper is null)
@@ -325,6 +440,21 @@
 			}
 
 			planHelper.UpdateJobState(this);
+		}
+
+		private static DateTimeOffset? ToUtc(DateTime? value)
+		{
+			return value.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)) : null;
+		}
+
+		private void CopyPlanNotification(OrchestrationEventInfoSection source)
+		{
+			OrchestrationEventInfoSection info = _domInstance.OrchestrationEventInfo;
+			info.PlanNotificationOccurrence = source?.PlanNotificationOccurrence;
+			info.PlanNotificationCreated = source?.PlanNotificationCreated;
+			info.PlanNotificationDue = source?.PlanNotificationDue;
+			info.PlanNotificationAttempts = source?.PlanNotificationAttempts;
+			info.PlanNotificationLastError = source?.PlanNotificationLastError;
 		}
 
 		private void PublicSetState(EventState state)

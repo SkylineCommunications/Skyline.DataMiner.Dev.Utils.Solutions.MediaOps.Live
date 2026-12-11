@@ -139,6 +139,60 @@
 					IsOptional = true,
 				});
 
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(string),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationOccurrence,
+					Name = "Plan Notification Occurrence",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(DateTime),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationCreated,
+					Name = "Plan Notification Created",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(DateTime),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationDue,
+					Name = "Plan Notification Due",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(long),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationAttempts,
+					Name = "Plan Notification Attempts",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(string),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.PlanNotificationLastError,
+					Name = "Plan Notification Last Error",
+					IsOptional = true,
+				});
+
+			sectionDefinition.AddOrReplaceFieldDescriptor(
+				new FieldDescriptor
+				{
+					FieldType = typeof(string),
+					ID = SlcOrchestrationIds.Sections.OrchestrationEventInfo.DeferredResumes,
+					Name = "Deferred Resumes",
+					IsOptional = true,
+				});
+
 			return sectionDefinition;
 		}
 
