@@ -193,14 +193,20 @@ current event only if the occurrence and the reported outcome still match. Direc
 not participate in this protocol; upgrade all writers together. Scripts compiled against the original `void`
 check can use the updated library without recompilation.
 
-The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
-six-hour sliding window task. Run setup after upgrading to install the `Deferred Resumes` event field, the
+The Live setup creates a separate one-minute Scheduler task for the lightweight check. Because the sliding window
+script requires its `Mode` parameter, which cannot be passed empty, the six-hour sliding window task passes `/` (no mode).
+Setup updates an existing sliding window or check task that doesn't pass a `Mode`, such as one created by an earlier
+version, keeping its ID and enabled state. This requires a sliding window script that treats `/` as the default sliding
+window mode. Run setup after upgrading to install the `Deferred Resumes` event field, the
 `Resume Dispatch ID` node-phase field, and the check. Deploy the event orchestration script that forwards
 scheduled UTC ticks to `ExecuteScheduledEvents` before creating new resume tasks. The check is not a startup hook; availability
 depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original
 scheduled time and will fail, rather than execute, if they start more than five minutes late. Manual execution and
-legacy event-only resume tasks keep their event-wide behavior. They cannot identify a fired one-shot and do not
-record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, but leaves
+legacy event-only resume tasks keep their event-wide behavior. Because the script requires its `Scheduled UTC ticks`
+parameter, which cannot be passed empty, they pass `/` (no scheduled time). This requires an event orchestration script that
+treats `/` as no scheduled time. They cannot identify a fired one-shot and do not
+record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, and future
+event-only resume tasks without the parameter, such as those created by an earlier prerelease, to pass `/`. It leaves
 nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
 cannot distinguish a short outage from normal startup delay.
 

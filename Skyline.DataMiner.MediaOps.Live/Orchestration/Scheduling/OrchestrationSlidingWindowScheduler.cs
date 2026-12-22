@@ -2,6 +2,7 @@
 {
 	using System;
 	using System.Collections.Generic;
+	using System.Globalization;
 	using System.Linq;
 	using Skyline.DataMiner.Core.DataMinerSystem.Common;
 	using Skyline.DataMiner.Net.Async;
@@ -96,7 +97,7 @@
 			_scheduler.DeleteEventTasks(events);
 		}
 
-		private HashSet<string> GetSchedulerTaskNames()
+		private List<SchedulerTask> GetSchedulerTasks()
 		{
 			GetInfoMessage getSchedulerTaskInfoMessage = new GetInfoMessage(InfoType.SchedulerTasks);
 
@@ -121,76 +122,93 @@
 				throw new InvalidOperationException("Scheduler task could not be retrieved.");
 			}
 
-			return new HashSet<string>(getSchedulerTasksResponse.Tasks.Cast<SchedulerTask>().Select(task => task.TaskName));
+			return getSchedulerTasksResponse.Tasks.Cast<SchedulerTask>().ToList();
 		}
 
 		public void SetupSchedulerTasks()
 		{
 			_scheduler.UpgradeUpcomingTasks();
-			HashSet<string> names = GetSchedulerTaskNames();
-			if (names.Contains(Constants.OrchestrationSlidingWindowSchedulerTaskNaming) && names.Contains(MissedEventsTaskName))
+			new OrchestrationResumeScheduler(_repository.Connection).UpgradeUpcomingTasks();
+			List<SchedulerTask> tasks = GetSchedulerTasks();
+			IDms dms = _repository.Connection.GetDms();
+
+			SetupSchedulerTask(dms, tasks, Constants.OrchestrationSlidingWindowSchedulerTaskNaming, Constants.SlidingWindowSchedulerExecutionFrequencyInMinutes, null);
+			SetupSchedulerTask(dms, tasks, MissedEventsTaskName, 1, MissedEventsMode);
+		}
+
+		private static void SetupSchedulerTask(IDms dms, List<SchedulerTask> tasks, string name, int frequencyMinutes, string mode)
+		{
+			SchedulerTask existingTask = tasks.FirstOrDefault(task => task.TaskName == name);
+			if (existingTask == null)
 			{
+				dms.GetAgents().First().Scheduler.CreateTask(GenerateSchedulerTaskData(name, frequencyMinutes, mode));
 				return;
 			}
 
-			IDms dms = _repository.Connection.GetDms();
-
-			IDma dma = dms.GetAgents().First();
-
-			if (!names.Contains(Constants.OrchestrationSlidingWindowSchedulerTaskNaming))
+			// A task created before the script declared its Mode parameter cannot start, because DataMiner requires a value for every script parameter.
+			if (!HasModeParameter(existingTask))
 			{
-				dma.Scheduler.CreateTask(GenerateSchedulerTaskData(Constants.OrchestrationSlidingWindowSchedulerTaskNaming, Constants.SlidingWindowSchedulerExecutionFrequencyInMinutes, null));
+				dms.GetAgent(existingTask.HandlingDMA).Scheduler.UpdateTask(GenerateSchedulerTaskData(existingTask.Id, name, frequencyMinutes, existingTask.Enabled, mode));
 			}
+		}
 
-			if (!names.Contains(MissedEventsTaskName))
-			{
-				dma.Scheduler.CreateTask(GenerateSchedulerTaskData(MissedEventsTaskName, 1, MissedEventsMode));
-			}
+		private static bool HasModeParameter(SchedulerTask task)
+		{
+			return task.Actions != null && task.Actions.Any(action =>
+				action.ActionType == SchedulerActionType.Automation
+				&& action.ScriptInstance?.ScriptName == Constants.OrchestrationSlidingWindowSchedulerScriptName
+				&& action.ScriptInstance.ParameterIdToValue != null
+				&& action.ScriptInstance.ParameterIdToValue.OfType<AutomationScriptInstanceInfo>().Any(parameter => parameter.Key == 2 && !String.IsNullOrWhiteSpace(parameter.Value)));
 		}
 
 		internal static object[] GenerateSchedulerTaskData(string name, int frequencyMinutes, string mode)
 		{
+			return GenerateSchedulerTaskData(null, name, frequencyMinutes, true, mode);
+		}
+
+		private static object[] GenerateSchedulerTaskData(int? taskId, string name, int frequencyMinutes, bool enabled, string mode)
+		{
 			return
 			[
-				new object[] { GenerateGeneralInfoTaskData(name, frequencyMinutes) },
+				new object[] { GenerateGeneralInfoTaskData(taskId, name, frequencyMinutes, enabled) },
 				new object[] { GenerateActionsTaskData(mode) },
 				new object[] { },
 			];
 		}
 
-		private static string[] GenerateGeneralInfoTaskData(string name, int frequencyMinutes)
+		private static string[] GenerateGeneralInfoTaskData(int? taskId, string name, int frequencyMinutes, bool enabled)
 		{
-			return
+			List<string> generalInfo = taskId.HasValue ? [taskId.Value.ToString(CultureInfo.InvariantCulture)] : [];
+			generalInfo.AddRange(
 			[
 				name,
 				string.Empty,
 				string.Empty,
 				"00:00:00",
 				"daily",
-				$"{frequencyMinutes}",
+				frequencyMinutes.ToString(CultureInfo.InvariantCulture),
 				string.Empty,
 				name,
-				"TRUE",
+				enabled ? "TRUE" : "FALSE",
 				string.Empty,
 				string.Empty,
-			];
+			]);
+
+			return generalInfo.ToArray();
 		}
 
 		private static string[] GenerateActionsTaskData(string mode)
 		{
-			var action = new List<string>
-			{
+			return
+			[
 				"automation",
 				Constants.OrchestrationSlidingWindowSchedulerScriptName,
-			};
-			if (mode != null)
-			{
-				action.Add($"PARAMETER:2:{mode}");
-			}
 
-			action.Add("CHECKSETS:FALSE");
-			action.Add("DEFER:TRUE");
-			return action.ToArray();
+				// The script requires its Mode parameter, so the default mode is passed as "no value" rather than omitted.
+				$"PARAMETER:2:{mode ?? Constants.NoScriptParameterValue}",
+				"CHECKSETS:FALSE",
+				"DEFER:TRUE",
+			];
 		}
 
 		private TimeSpan TimeSpanPast { get; }

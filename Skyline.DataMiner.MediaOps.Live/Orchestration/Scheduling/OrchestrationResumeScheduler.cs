@@ -73,8 +73,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 			foreach (SchedulerTask task in OrchestrationScheduler.LoadSchedulerTasks(_connection))
 			{
 				if (task.Description != ResumeTaskNaming
-					|| new DateTimeOffset(DateTime.SpecifyKind(task.StartTime, DateTimeKind.Local)) >= time
-					|| !HasResumeTarget(task))
+					|| GetResumeTime(task) >= time
+					|| !TryGetResumeTarget(task, out _))
 				{
 					continue;
 				}
@@ -85,19 +85,51 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 			return tasks;
 		}
 
-		private static bool HasResumeTarget(SchedulerTask task)
+		/// <summary>
+		/// Updates pending event-only resume tasks created before the script declared its scheduled ticks parameter, because DataMiner
+		/// doesn't start a script without a value for every parameter. Due tasks are left untouched, because the scheduler can run them again when they are updated.
+		/// </summary>
+		internal void UpgradeUpcomingTasks()
+		{
+			foreach (SchedulerTask task in OrchestrationScheduler.LoadSchedulerTasks(_connection))
+			{
+				// Tasks that target a dispatch ID always carry ticks, so the target of a task without a value is an event ID.
+				if (task.Description != ResumeTaskNaming
+					|| !TryGetResumeTarget(task, out Guid eventId)
+					|| !String.IsNullOrWhiteSpace(GetScriptParameter(task, 3))
+					|| OrchestrationScheduler.IsDue(GetResumeTime(task)))
+				{
+					continue;
+				}
+
+				_dms.Value.GetAgent(task.HandlingDMA).Scheduler.UpdateTask(GenerateTaskData(eventId, null, GetResumeTime(task), task.Id, task.Enabled));
+			}
+		}
+
+		private static DateTimeOffset GetResumeTime(SchedulerTask task)
+		{
+			return new DateTimeOffset(DateTime.SpecifyKind(task.StartTime, DateTimeKind.Local));
+		}
+
+		private static string GetScriptParameter(SchedulerTask task, int parameterId)
 		{
 			var action = task.Actions?.FirstOrDefault(x => x.ActionType == SchedulerActionType.Automation && x.ScriptInstance?.ScriptName == Constants.OrchestrationScriptName);
-			var target = action?.ScriptInstance.ParameterIdToValue?.OfType<AutomationScriptInstanceInfo>().FirstOrDefault(p => p.Key == 2);
-			if (String.IsNullOrEmpty(target?.Value))
+			return action?.ScriptInstance.ParameterIdToValue?.OfType<AutomationScriptInstanceInfo>().FirstOrDefault(p => p.Key == parameterId)?.Value;
+		}
+
+		private static bool TryGetResumeTarget(SchedulerTask task, out Guid targetId)
+		{
+			targetId = Guid.Empty;
+			string target = GetScriptParameter(task, 2);
+			if (String.IsNullOrEmpty(target))
 			{
 				return false;
 			}
 
 			try
 			{
-				var ids = JsonConvert.DeserializeObject<List<Guid>>(target.Value);
-				return ids?.Count > 0 && ids[0] != Guid.Empty;
+				targetId = JsonConvert.DeserializeObject<List<Guid>>(target)?.FirstOrDefault() ?? Guid.Empty;
+				return targetId != Guid.Empty;
 			}
 			catch (JsonException)
 			{
@@ -105,7 +137,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 			}
 		}
 
-		private static object[] GenerateTaskData(Guid eventId, Guid? dispatchId, DateTimeOffset resumeTime)
+		private static object[] GenerateTaskData(Guid eventId, Guid? dispatchId, DateTimeOffset resumeTime, int? taskId = null, bool enabled = true)
 		{
 			DateTime localTime = resumeTime.LocalDateTime;
 			var action = new List<string>
@@ -113,34 +145,32 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 				"automation",
 				Constants.OrchestrationScriptName,
 				$"PARAMETER:2:{JsonConvert.SerializeObject(new[] { dispatchId ?? eventId })}",
-			};
-			if (dispatchId.HasValue)
-			{
-				action.Add($"PARAMETER:3:{resumeTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture)}");
-			}
 
-			action.Add("CHECKSETS:FALSE");
-			action.Add("DEFER:TRUE");
+				// The script requires parameter 3. Without a dispatch ID it carries no scheduled time, so the event ID in parameter 2 keeps its legacy event-wide handling.
+				$"PARAMETER:3:{(dispatchId.HasValue ? resumeTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture) : Constants.NoScriptParameterValue)}",
+				"CHECKSETS:FALSE",
+				"DEFER:TRUE",
+			};
+
+			List<string> generalInfo = taskId.HasValue ? [taskId.Value.ToString(CultureInfo.InvariantCulture)] : [];
+			generalInfo.AddRange(
+			[
+				$"{ResumeTaskNaming} {eventId} {localTime:yyyy-MM-dd_HH:mm:ss}",
+				localTime.ToString("yyyy-MM-dd"),
+				localTime.AddDays(1).ToString("yyyy-MM-dd"),
+				localTime.ToString("HH:mm:ss"),
+				"once",
+				"1",
+				String.Empty,
+				ResumeTaskNaming,
+				enabled ? "TRUE" : "FALSE",
+				String.Empty,
+				String.Empty,
+			]);
 
 			return
 			[
-				new object[]
-				{
-					new[]
-					{
-						$"{ResumeTaskNaming} {eventId} {localTime:yyyy-MM-dd_HH:mm:ss}",
-						localTime.ToString("yyyy-MM-dd"),
-						localTime.AddDays(1).ToString("yyyy-MM-dd"),
-						localTime.ToString("HH:mm:ss"),
-						"once",
-						"1",
-						String.Empty,
-						ResumeTaskNaming,
-						"TRUE",
-						String.Empty,
-						String.Empty,
-					},
-				},
+				new object[] { generalInfo.ToArray() },
 				new object[] { action.ToArray() },
 				new object[] { },
 			];
