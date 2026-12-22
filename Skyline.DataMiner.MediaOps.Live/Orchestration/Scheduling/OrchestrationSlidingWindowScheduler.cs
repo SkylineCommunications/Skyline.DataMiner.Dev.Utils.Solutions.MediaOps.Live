@@ -128,6 +128,7 @@
 		public void SetupSchedulerTasks()
 		{
 			_scheduler.UpgradeUpcomingTasks();
+			new OrchestrationResumeScheduler(_repository.Connection).UpgradeUpcomingTasks();
 			List<SchedulerTask> tasks = GetSchedulerTasks();
 			IDms dms = _repository.Connection.GetDms();
 

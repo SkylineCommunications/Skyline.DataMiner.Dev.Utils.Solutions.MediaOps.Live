@@ -205,7 +205,8 @@ scheduled time and will fail, rather than execute, if they start more than five 
 legacy event-only resume tasks keep their event-wide behavior. Because the script requires its `Scheduled UTC ticks`
 parameter, which cannot be passed empty, they pass `/` (no scheduled time). This requires an event orchestration script that
 treats `/` as no scheduled time. They cannot identify a fired one-shot and do not
-record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, but leaves
+record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, and future
+event-only resume tasks without the parameter, such as those created by an earlier prerelease, to pass `/`. It leaves
 nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
 cannot distinguish a short outage from normal startup delay.
 

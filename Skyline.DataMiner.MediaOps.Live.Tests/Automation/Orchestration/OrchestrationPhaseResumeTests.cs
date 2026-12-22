@@ -262,6 +262,66 @@
 		}
 
 		[TestMethod]
+		public void SetupSchedulerTasks_UpgradesPendingLegacyResumeTaskInPlace()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var original = ScheduleResumeWithoutTicks(simulation, DateTimeOffset.Now.AddMinutes(5));
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var upgraded = GetResumeTask(simulation);
+			Assert.AreNotSame(original, upgraded);
+			Assert.AreEqual(original.Id, upgraded.Id);
+			Assert.AreEqual(original.HandlingAgentId, upgraded.HandlingAgentId);
+			Assert.AreEqual(original.TaskName, upgraded.TaskName);
+			Assert.AreEqual(original.StartTime, upgraded.StartTime);
+			Assert.IsTrue(upgraded.IsEnabled);
+			Assert.AreEqual($"[\"{_eventId}\"]", GetParameter(upgraded, 2));
+			Assert.AreEqual("/", GetParameter(upgraded, 3));
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+			Assert.AreSame(upgraded, GetResumeTask(simulation), "Expected an upgraded task not to be updated again.");
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_DoesNotUpdateDueLegacyResumeTask()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			var original = ScheduleResumeWithoutTicks(simulation, DateTimeOffset.Now.AddSeconds(2));
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			Assert.AreSame(original, GetResumeTask(simulation));
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_DoesNotUpdateDispatchResumeTask()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			new OrchestrationResumeScheduler(simulation.Api.Connection, LocalAgentId).ScheduleResume(_eventId, Guid.NewGuid(), DateTimeOffset.Now.AddMinutes(5));
+			var original = GetResumeTask(simulation);
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			Assert.AreSame(original, GetResumeTask(simulation));
+		}
+
+		private SimulatedSchedulerTask ScheduleResumeWithoutTicks(MediaOpsLiveSimulation simulation, DateTimeOffset resumeTime)
+		{
+			new OrchestrationResumeScheduler(simulation.Api.Connection, LocalAgentId).ScheduleResume(_eventId, resumeTime);
+			var task = GetResumeTask(simulation);
+			var parameters = task.Actions.Single().ScriptInstance.ParameterIdToValue;
+			parameters.Remove(parameters.Cast<AutomationScriptInstanceInfo>().Single(p => p.Key == 3));
+			return task;
+		}
+
+		private static SimulatedSchedulerTask GetResumeTask(MediaOpsLiveSimulation simulation)
+			=> simulation.Dms.GetAllDmsSchedulerTasks().Single(t => t.Description == OrchestrationResumeScheduler.ResumeTaskNaming);
+
+		private static string GetParameter(SimulatedSchedulerTask task, int id)
+			=> task.Actions.Single().ScriptInstance.ParameterIdToValue.Cast<AutomationScriptInstanceInfo>().Single(p => p.Key == id).Value;
+
+		[TestMethod]
 		public void OrchestrationPhaseResume_InitialExecution_KeepsTheEventConfiguringWhileANodeWaits()
 		{
 			var simulation = new MediaOpsLiveSimulation();

@@ -370,7 +370,12 @@
 
 		private static bool IsDue(OrchestrationSchedulerTask task)
 		{
-			return task.DateTime <= DateTimeOffset.UtcNow + DueMargin;
+			return IsDue(task.DateTime);
+		}
+
+		internal static bool IsDue(DateTimeOffset taskTime)
+		{
+			return taskTime <= DateTimeOffset.UtcNow + DueMargin;
 		}
 
 		private IDma SelectRandomDma()
