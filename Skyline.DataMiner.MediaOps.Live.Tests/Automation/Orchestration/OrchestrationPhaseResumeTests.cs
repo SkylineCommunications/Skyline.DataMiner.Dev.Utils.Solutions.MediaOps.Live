@@ -249,7 +249,7 @@
 		}
 
 		[TestMethod]
-		public void OrchestrationPhaseResume_LegacyResumeTaskData_PassesAnEmptyScheduledTicksParameter()
+		public void OrchestrationPhaseResume_LegacyResumeTaskData_PassesNoScheduledTime()
 		{
 			var simulation = new MediaOpsLiveSimulation();
 			var scheduler = new OrchestrationResumeScheduler(simulation.Api.Connection, LocalAgentId);
@@ -258,7 +258,7 @@
 
 			var parameters = simulation.Dms.GetAllDmsSchedulerTasks().Single().Actions.Single().ScriptInstance.ParameterIdToValue.Cast<AutomationScriptInstanceInfo>().ToList();
 			StringAssert.Contains(parameters.Single(p => p.Key == 2).Value, _eventId.ToString());
-			Assert.AreEqual(String.Empty, parameters.Single(p => p.Key == 3).Value, "Expected the required scheduled ticks parameter to be passed empty, keeping the legacy event-wide resume.");
+			Assert.AreEqual("/", parameters.Single(p => p.Key == 3).Value, "Expected the required scheduled ticks parameter to carry no scheduled time, keeping the legacy event-wide resume.");
 		}
 
 		[TestMethod]

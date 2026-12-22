@@ -737,8 +737,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests
 				options,
 				"Expected the launched script to receive the event ID as a parameter.");
 
-			// The script requires the scheduled ticks parameter; an empty value means the events execute now.
-			Assert.Contains($"PARAMETERBYNAME:{Constants.OrchestrationScriptScheduledTicksParameter}:", options);
+			// The script requires the scheduled ticks parameter, which cannot be empty; "/" means the events execute now.
+			Assert.Contains($"PARAMETERBYNAME:{Constants.OrchestrationScriptScheduledTicksParameter}:/", options);
 
 			// The future scheduler task must be removed so the event is not executed again when the task would trigger.
 			Assert.IsEmpty(simulation.Dms.GetAllDmsSchedulerTasks());

@@ -186,12 +186,12 @@
 			IConnection connection,
 			List<Guid> eventIds)
 		{
-			// The script declares the scheduled ticks parameter, so DataMiner refuses to start it without a value. Empty means "execute now".
+			// The script declares the scheduled ticks parameter, so DataMiner refuses to start it without a value. "/" means "execute now".
 			LaunchInBackground(
 				connection,
 				Constants.OrchestrationScriptName,
 				eventIds,
-				new Dictionary<string, string> { [Constants.OrchestrationScriptScheduledTicksParameter] = String.Empty });
+				new Dictionary<string, string> { [Constants.OrchestrationScriptScheduledTicksParameter] = Constants.OrchestrationScriptNoScheduledTime });
 		}
 
 		/// <summary>
