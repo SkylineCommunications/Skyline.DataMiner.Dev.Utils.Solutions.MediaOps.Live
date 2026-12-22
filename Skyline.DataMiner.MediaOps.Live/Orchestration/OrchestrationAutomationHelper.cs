@@ -186,7 +186,12 @@
 			IConnection connection,
 			List<Guid> eventIds)
 		{
-			LaunchInBackground(connection, Constants.OrchestrationScriptName, eventIds);
+			// The script declares the scheduled ticks parameter, so DataMiner refuses to start it without a value. Empty means "execute now".
+			LaunchInBackground(
+				connection,
+				Constants.OrchestrationScriptName,
+				eventIds,
+				new Dictionary<string, string> { [Constants.OrchestrationScriptScheduledTicksParameter] = String.Empty });
 		}
 
 		/// <summary>
@@ -198,10 +203,10 @@
 			IConnection connection,
 			List<Guid> eventIds)
 		{
-			LaunchInBackground(connection, Constants.OrchestrationRetryScriptName, eventIds);
+			LaunchInBackground(connection, Constants.OrchestrationRetryScriptName, eventIds, null);
 		}
 
-		private static void LaunchInBackground(IConnection connection, string scriptName, List<Guid> eventIds)
+		private static void LaunchInBackground(IConnection connection, string scriptName, List<Guid> eventIds, IReadOnlyDictionary<string, string> additionalParameters)
 		{
 			if (connection is null)
 			{
@@ -222,10 +227,16 @@
 			messageBuilder.SetCheckSets(false);
 			messageBuilder.SetInformationEvent(false);
 			messageBuilder.SetSynchronous(false);
-			messageBuilder.SetParameters(new Dictionary<string, string>
+			var parameters = new Dictionary<string, string>
 			{
 				[Constants.OrchestrationScriptEventIdsParameter] = JsonConvert.SerializeObject(eventIds),
-			});
+			};
+			foreach (var parameter in additionalParameters ?? new Dictionary<string, string>())
+			{
+				parameters[parameter.Key] = parameter.Value;
+			}
+
+			messageBuilder.SetParameters(parameters);
 
 			// Fire-and-forget: the deferred script runs the orchestration and reports per-event failures via the job state.
 			AutomationHelper.ExecuteAutomationScriptInBackground(connection, messageBuilder.Build());

@@ -32,6 +32,12 @@
 		public const string OrchestrationScriptEventIdsParameter = "Event ID";
 
 		/// <summary>
+		/// The name of the <see cref="OrchestrationScriptName"/> script parameter (ID 3) that carries the original scheduled time as UTC ticks.
+		/// The script requires a value, so launches without a scheduled time pass an empty value.
+		/// </summary>
+		internal const string OrchestrationScriptScheduledTicksParameter = "Scheduled UTC ticks";
+
+		/// <summary>
 		/// The name of the MediaOps Live Sliding Window scheduling script.
 		/// </summary>
 		public const string OrchestrationSlidingWindowSchedulerScriptName = "ORC-AS-SlidingWindowScheduler";

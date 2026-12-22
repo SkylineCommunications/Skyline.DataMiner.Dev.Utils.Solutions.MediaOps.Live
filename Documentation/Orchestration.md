@@ -199,7 +199,8 @@ six-hour sliding window task. Run setup after upgrading to install the `Deferred
 scheduled UTC ticks to `ExecuteScheduledEvents` before creating new resume tasks. The check is not a startup hook; availability
 depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original
 scheduled time and will fail, rather than execute, if they start more than five minutes late. Manual execution and
-legacy event-only resume tasks keep their event-wide behavior. They cannot identify a fired one-shot and do not
+legacy event-only resume tasks keep their event-wide behavior. Because the script requires its `Scheduled UTC ticks`
+parameter, they pass it with an empty value. They cannot identify a fired one-shot and do not
 record delivery receipts when the event is busy. Setup updates future initial tasks to carry their original time, but leaves
 nearly due and past tasks untouched. Such older tasks can still execute late before the detector runs. The grace period
 cannot distinguish a short outage from normal startup delay.

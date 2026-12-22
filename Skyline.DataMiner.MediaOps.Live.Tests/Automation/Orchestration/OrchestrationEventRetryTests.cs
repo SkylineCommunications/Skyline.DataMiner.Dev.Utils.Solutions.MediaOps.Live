@@ -651,6 +651,10 @@
 			Assert.Contains(
 				option => option.StartsWith($"PARAMETERBYNAME:{Constants.OrchestrationScriptEventIdsParameter}:") && option.Contains(ev.ID.ToString()),
 				launched.Options.Sa);
+			Assert.DoesNotContain(
+				option => option.StartsWith($"PARAMETERBYNAME:{Constants.OrchestrationScriptScheduledTicksParameter}:"),
+				launched.Options.Sa,
+				"The retry script does not declare the scheduled ticks parameter.");
 
 			var second = Assert.ThrowsExactly<InvalidOperationException>(() => api.Orchestration.RetryEventsInBackground([ev.ID]));
 			StringAssert.Contains(second.Message, "is Configuring and cannot be retried");
