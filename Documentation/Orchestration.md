@@ -193,8 +193,11 @@ current event only if the occurrence and the reported outcome still match. Direc
 not participate in this protocol; upgrade all writers together. Scripts compiled against the original `void`
 check can use the updated library without recompilation.
 
-The Live setup creates a separate one-minute Scheduler task for the lightweight check without changing the existing
-six-hour sliding window task. Run setup after upgrading to install the `Deferred Resumes` event field, the
+The Live setup creates a separate one-minute Scheduler task for the lightweight check. Because the sliding window
+script requires its `Mode` parameter, which cannot be passed empty, the six-hour sliding window task passes `/` (no mode).
+Setup updates an existing sliding window or check task that doesn't pass a `Mode`, such as one created by an earlier
+version, keeping its ID and enabled state. This requires a sliding window script that treats `/` as the default sliding
+window mode. Run setup after upgrading to install the `Deferred Resumes` event field, the
 `Resume Dispatch ID` node-phase field, and the check. Deploy the event orchestration script that forwards
 scheduled UTC ticks to `ExecuteScheduledEvents` before creating new resume tasks. The check is not a startup hook; availability
 depends on the Agent handling the task and the Scheduler. Newly created initial-event tasks carry their original

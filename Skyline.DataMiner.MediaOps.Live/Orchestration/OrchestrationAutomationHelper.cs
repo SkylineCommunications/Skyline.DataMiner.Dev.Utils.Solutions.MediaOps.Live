@@ -191,7 +191,7 @@
 				connection,
 				Constants.OrchestrationScriptName,
 				eventIds,
-				new Dictionary<string, string> { [Constants.OrchestrationScriptScheduledTicksParameter] = Constants.OrchestrationScriptNoScheduledTime });
+				new Dictionary<string, string> { [Constants.OrchestrationScriptScheduledTicksParameter] = Constants.NoScriptParameterValue });
 		}
 
 		/// <summary>

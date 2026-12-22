@@ -115,7 +115,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Scheduling
 				$"PARAMETER:2:{JsonConvert.SerializeObject(new[] { dispatchId ?? eventId })}",
 
 				// The script requires parameter 3. Without a dispatch ID it carries no scheduled time, so the event ID in parameter 2 keeps its legacy event-wide handling.
-				$"PARAMETER:3:{(dispatchId.HasValue ? resumeTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture) : Constants.OrchestrationScriptNoScheduledTime)}",
+				$"PARAMETER:3:{(dispatchId.HasValue ? resumeTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture) : Constants.NoScriptParameterValue)}",
 				"CHECKSETS:FALSE",
 				"DEFER:TRUE",
 			};

@@ -29,7 +29,47 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Live.Tests
 			var action = check.Actions.Single().ScriptInstance;
 			Assert.AreEqual(Constants.OrchestrationSlidingWindowSchedulerScriptName, action.ScriptName);
 			Assert.AreEqual("missed-events", ((AutomationScriptInstanceInfo)action.ParameterIdToValue[0]).Value);
-			Assert.AreEqual("360", tasks.Single(t => t.TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming).RepetitionInterval);
+			var window = tasks.Single(t => t.TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming);
+			Assert.AreEqual("360", window.RepetitionInterval);
+			var windowParameter = (AutomationScriptInstanceInfo)window.Actions.Single().ScriptInstance.ParameterIdToValue.Cast<object>().Single();
+			Assert.AreEqual(2, windowParameter.Key);
+			Assert.AreEqual(Constants.NoScriptParameterValue, windowParameter.Value);
+		}
+
+		[TestMethod]
+		public void SetupSchedulerTasks_UpgradesExistingTaskWithoutModeParameter()
+		{
+			var simulation = new MediaOpsLiveSimulation();
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+			var window = simulation.Dms.GetAllDmsSchedulerTasks().Single(t => t.TaskName == Constants.OrchestrationSlidingWindowSchedulerTaskNaming);
+
+			// Mirrors the task created by an earlier version, which did not pass the Mode parameter.
+			object[] legacyData = OrchestrationSlidingWindowScheduler.GenerateSchedulerTaskData(window.TaskName, 360, null);
+			var legacyGeneralInfo = new List<string> { window.Id.ToString() };
+			legacyGeneralInfo.AddRange((string[])((object[])legacyData[0])[0]);
+			legacyGeneralInfo[9] = "FALSE";
+			legacyData[0] = new object[] { legacyGeneralInfo.ToArray() };
+			legacyData[1] = new object[] { ((string[])((object[])legacyData[1])[0]).Where(option => !option.StartsWith("PARAMETER:")).ToArray() };
+			simulation.Dms.CreateConnection().HandleMessage(new SetSchedulerInfoMessage
+			{
+				DataMinerID = window.HandlingAgentId,
+				What = 2,
+				Info = Int32.MaxValue,
+				Ppsa = new PPSA(legacyData),
+			});
+			Assert.IsEmpty(simulation.Dms.GetAllDmsSchedulerTasks().Single(t => t.Id == window.Id).Actions.Single().ScriptInstance.ParameterIdToValue);
+
+			simulation.Api.Orchestration.SetupSlidingWindowSchedulerTasks();
+
+			var tasks = simulation.Dms.GetAllDmsSchedulerTasks().ToList();
+			Assert.HasCount(2, tasks);
+			var upgraded = tasks.Single(t => t.TaskName == window.TaskName);
+			Assert.AreEqual(window.Id, upgraded.Id);
+			Assert.AreEqual("360", upgraded.RepetitionInterval);
+			Assert.IsFalse(upgraded.IsEnabled);
+			var parameter = (AutomationScriptInstanceInfo)upgraded.Actions.Single().ScriptInstance.ParameterIdToValue.Cast<object>().Single();
+			Assert.AreEqual(2, parameter.Key);
+			Assert.AreEqual(Constants.NoScriptParameterValue, parameter.Value);
 		}
 
 		[TestMethod]

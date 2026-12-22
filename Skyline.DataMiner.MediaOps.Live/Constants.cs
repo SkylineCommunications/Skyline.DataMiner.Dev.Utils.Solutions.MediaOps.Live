@@ -33,15 +33,15 @@
 
 		/// <summary>
 		/// The name of the <see cref="OrchestrationScriptName"/> script parameter (ID 3) that carries the original scheduled time as UTC ticks.
-		/// The script requires a value, so launches without a scheduled time pass <see cref="OrchestrationScriptNoScheduledTime"/>.
+		/// The script requires a value, so launches without a scheduled time pass <see cref="NoScriptParameterValue"/>.
 		/// </summary>
 		internal const string OrchestrationScriptScheduledTicksParameter = "Scheduled UTC ticks";
 
 		/// <summary>
-		/// The value of <see cref="OrchestrationScriptScheduledTicksParameter"/> for a launch without scheduled time.
-		/// A required script parameter cannot be passed empty or as whitespace.
+		/// The value passed to a script parameter that has no value. DataMiner requires a value for every script parameter,
+		/// and that value cannot be empty or whitespace.
 		/// </summary>
-		internal const string OrchestrationScriptNoScheduledTime = "/";
+		internal const string NoScriptParameterValue = "/";
 
 		/// <summary>
 		/// The name of the MediaOps Live Sliding Window scheduling script.
